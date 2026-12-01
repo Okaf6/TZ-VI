@@ -6566,6 +6566,55 @@ pub(crate) fn settle_now(why: usize) {
     host.settle(&mut submitted, why);
 }
 
+/// How far a present waits for landings (`VICTORY_LAND_FRAME`, with
+/// [`relay`]; 0, unset, off by default): 1, until what the frame before it
+/// sent has landed; 2, until what this frame sent has, so that the frame
+/// after it starts with all of it in title memory.
+///
+/// 1 on the RTX 5070 (2026-12-01, 7 minutes with climbing and driving): a
+/// wait at about every present, 8.7 ms a frame, 12.3 fps, no crash, and the
+/// bodies still wrong in climbing: the title reads what the frame it just
+/// presented wrote. Stage 2 of [`late_stage`], which waits for that too, had
+/// them right.
+///
+/// With the present sent ahead ([`late_free_present`]) nothing at a present
+/// waits for landings; the title is told of work by fences and
+/// bottom-of-pipe writes when it has landed, and a title that waits for them
+/// sees what shaders wrote. One that reads what its shaders wrote a frame or
+/// two before without a wait, as the console lets it, read it before it was
+/// in title memory: on an RTX 5070 (2026-12-01) people's bodies drew black in
+/// patches and through the floor, the more so in climbing and other quick
+/// animations; with `VICTORY_RELAY=0` (7.8 fps) and with stage 2 of
+/// [`late_stage`] (every present waits for all; the card hung after three
+/// minutes) the bodies were right. Both waits here are the relay's own
+/// ([`wait_landed`]), not stage 2's settle.
+pub(crate) fn land_frame() -> u8 {
+    static DEPTH: OnceLock<u8> = OnceLock::new();
+    *DEPTH.get_or_init(|| {
+        if !relay() {
+            return 0;
+        }
+        match std::env::var("VICTORY_LAND_FRAME").as_deref().map(str::trim) {
+            Ok("1") => 1,
+            Ok("2") => 2,
+            _ => 0,
+        }
+    })
+}
+
+/// With [`relay`]: everything given to the line so far, as a mark for
+/// [`wait_landed`].
+pub(crate) fn relay_mark() -> u64 {
+    let line = line();
+    line.landed_items + line.taking + line.line.len() as u64
+}
+
+/// With [`relay`]: waits until what was in the line at `mark`
+/// ([`relay_mark`]) has landed. Not under the submission lock.
+pub(crate) fn wait_landed(mark: u64) {
+    relay_wait(WHY_SYNC, |line| line.landed_items >= mark);
+}
+
 /// `VICTORY_SETTLE_UNLOCKED=1` (off by default), with [`relay`]: a
 /// [`settle_now`] waits until what was in the line when it was called has
 /// landed, without the submission lock, so the submitting thread goes on
@@ -13202,7 +13251,15 @@ static FLUSHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::
 /// ([`refresh_front`]): nanoseconds sifting out those known to copy nothing
 /// (with few, or [`front_sift`]), asking the write watch ahead, and the
 /// threads' copies; and the ranges asked ahead.
-static FRONT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static FRONT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+// FRONT[4]: the threads' copying summed (nanoseconds): against the copying's
+// own time it tells the threads waiting for one long refresh (a refresh
+// spread over threads itself, `Shadow::take_all`, runs on one inside them)
+// from copies that are slow on every thread.
+
+/// The longest single refresh of a copy (the steps' `update`) since the last
+/// frame-rate line, in microseconds.
+static REFRESH_LONGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Since the last frame-rate line, nanoseconds of the submitting thread
 /// around its submissions ([`Host::send_late`]): after one is sent, its
@@ -13358,6 +13415,28 @@ fn submit_split_line(frames: f64) {
              made again after flights were waited for, {more:.1} asked for more where it was made before"
         );
     }
+    // The refreshes split, in every build: the submitting thread's largest
+    // part on an RTX 5070 with an i9-9900K (2026-12-01, a busy street: 28.6
+    // of 64.8 ms, 7,934 refreshes in 46 flushes, 6,858 known to copy
+    // nothing), with only their sum in the release log to go by.
+    let r: Vec<f64> = FRONT.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    let longest = REFRESH_LONGEST.swap(0, Ordering::Relaxed) as f64 / 1e3;
+    if ms[6] > 0.0 {
+        tracing::info!(
+            "of the refreshes' {:.1} ms per frame, in front of submissions: {:.2} ms sifting out those known to copy nothing, \
+             {:.2} asking the write watch ahead over {:.0} ranges, {:.2} copying on the threads (the threads' copying summed \
+             {:.2} ms, of {} threads with this one; the longest single refresh since the last line {longest:.2} ms) \
+             (VICTORY_FRONT_SIFT is {}); the rest before shader writes, copies and fills",
+            ms[6],
+            r[0] / 1e6,
+            r[1] / 1e6,
+            r[3],
+            r[2] / 1e6,
+            r[4] / 1e6,
+            crate::shadow::wide_threads() + 1,
+            if front_sift() { "on" } else { "off" },
+        );
+    }
     let sent: Vec<f64> = SEND_SPLIT.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames).collect();
     if sent.iter().any(|&ms| ms > 0.0) {
         tracing::info!(
@@ -13392,15 +13471,6 @@ fn split_line(frames: f64) {
             e[1] / 1e3
         );
     }
-    let r: Vec<f64> = FRONT.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
-    tracing::info!(
-        "refreshes in front of submissions per frame: {:.2} ms sifting, {:.2} asking the write watch ahead over {:.0} ranges, {:.2}          copying on the threads (VICTORY_FRONT_SIFT is {})",
-        r[0] / 1e6,
-        r[1] / 1e6,
-        r[3],
-        r[2] / 1e6,
-        if front_sift() { "on" } else { "off" },
-    );
     tracing::info!(
         "asking about title memory per frame, all threads: {:.0} kernel askings over {:.0} MB ({:.1} ms, {:.0} pages of 4 KiB found \
          written, {:.0} askings refused); {:.0} questions about holes; view ranges: {:.0} answered by their \
@@ -14076,6 +14146,7 @@ impl Batch {
         let us = started.elapsed().as_micros() as u64;
         #[cfg(feature = "diagnostics")]
         crate::copystat::range(from, to - from, us, 0);
+        REFRESH_LONGEST.fetch_max(us, Ordering::Relaxed);
         PREPARING[0].fetch_add(us, Ordering::Relaxed);
         PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
         crate::cores::log::note(crate::cores::log::COPIES, us);
@@ -14210,11 +14281,12 @@ impl Batch {
         }
         FLUSHES[0].fetch_add(1, Ordering::Relaxed);
         FLUSHES[1].fetch_add(all as u64, Ordering::Relaxed);
+        // (The sifting is counted when it found nothing to copy as well.)
+        FRONT[0].fetch_add(lap.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if self.front_dirty.is_empty() && due.is_empty() {
             SPLIT[6].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
             return;
         }
-        FRONT[0].fetch_add(lap.elapsed().as_nanos() as u64, Ordering::Relaxed);
         lap = std::time::Instant::now();
         let ahead = !kept && self.front_dirty.len() > 1;
         if ahead {
@@ -14261,6 +14333,7 @@ impl Batch {
         // The time counted is the time it took, not the threads' sum.
         let took = started.elapsed().as_micros() as u64;
         let summed = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed)).iter().zip(before).map(|(now, was)| now.saturating_sub(was)).collect::<Vec<_>>();
+        FRONT[4].fetch_add((summed[0] + summed[1]) * 1000, Ordering::Relaxed);
         PREPARING[2].fetch_sub(summed[1], Ordering::Relaxed);
         PREPARING[0].fetch_sub(summed[0], Ordering::Relaxed);
         PREPARING[0].fetch_add(took, Ordering::Relaxed);

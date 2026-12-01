@@ -1030,6 +1030,14 @@ pub(super) fn present(
     STATS[AT_PRESENT].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
 }
 
+/// Waits until every present in the line has been sent
+/// (`crate::host::land_frame` at 2: the mark of the frame just presented).
+pub(super) fn sent_presents() {
+    let began = Instant::now();
+    LANE.wait_presents(0);
+    STATS[AT_PRESENT].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+}
+
 /// For the frame-rate line.
 pub(super) fn line(frames: f64) {
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64).collect();

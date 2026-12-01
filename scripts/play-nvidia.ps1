@@ -130,8 +130,10 @@ $settings = @{
     # 19.0 on an RTX 4070 Ti SUPER, and it held a menu back (#771). -More @{VICTORY_CARD_AWAKE='1'} turns it on.
     VICTORY_CARD_BUFFERS_MIN_KB = '64'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_INDIRECT_BATCH = '2'
     VICTORY_UPLOAD_AHEAD = '1'; VICTORY_SHOW_AFTER = '1'; VICTORY_MAP_THREADS = '1'
-    # Shader writes into big write-combined copies stay on the card (-5 ms a frame)
-    VICTORY_WC_NO_BACK = '1'; VICTORY_WC_NO_BACK_MIN_KB = '1024'
+    # Not VICTORY_WC_NO_BACK (shader writes into big write-combined copies left on the card, -5 ms a frame):
+    # bodies black in patches and big triangles from characters on an RTX 5070 (2026-12-01), far fewer without,
+    # at no cost there. Shader writes into memory noted GPU-read-only are kept: the card writes there.
+    VICTORY_GPU_RO_SKIP = '0'
     # The title's page-mapping copies kept without Windows views (no cutscene freezes at scene cuts)
     VICTORY_SOFT_VIEWS = 'copies'
     # Textures: pool with no blocks made ahead, 32 ms a pass, no catch-up; auto selects on-demand levels for <=8 GiB budgets

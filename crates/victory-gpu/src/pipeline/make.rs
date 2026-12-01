@@ -510,6 +510,29 @@ impl Pending {
     }
 }
 
+/// Why [`ready`] gave a pipeline no host pipeline, for the release log's
+/// reasons for dropped draws (`crate::draw::drop_line`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Absent {
+    /// Not made yet: queued, being made, or put off for memory.
+    NotYet,
+    /// Left out on purpose ([`left_out`]): never made.
+    LeftOut,
+    /// Made and refused, or a shader of it does not translate: never made.
+    Failed,
+}
+
+/// See [`Absent`]. Only meaningful for a pipeline [`ready`] just gave none.
+pub(crate) fn absent(p: &Pending) -> Absent {
+    if p.left_out.is_some() {
+        Absent::LeftOut
+    } else if matches!(p.made.get(), Some(None)) {
+        Absent::Failed
+    } else {
+        Absent::NotYet
+    }
+}
+
 /// Why a pipeline has no host pipeline (diagnostics): left out on purpose
 /// ([`left_out`]), its shaders that do not translate, else "refused" or
 /// "being made"; `None` if it has one. (A pipeline left out is never made:
@@ -2281,6 +2304,22 @@ mod tests {
             missing(&p).as_deref(),
             Some("left out on purpose: shades ray-tracing hits without BVH, left out")
         );
+    }
+
+    /// The release log's reasons for dropped draws tell a pipeline left out on
+    /// purpose and one that failed from one not made yet.
+    #[test]
+    fn why_a_pipeline_has_none_is_told() {
+        let waiting = Pending::new(Vec::new(), None);
+        assert_eq!(absent(&waiting), Absent::NotYet);
+
+        let mut left = Pending::new(Vec::new(), None);
+        left.left_out = Some("shades ray-tracing hits without BVH, left out");
+        assert_eq!(absent(&left), Absent::LeftOut);
+
+        let failed = Pending::new(Vec::new(), None);
+        assert!(failed.made.set(None).is_ok());
+        assert_eq!(absent(&failed), Absent::Failed);
     }
 
     /// The heads' blend-shape map is a first-scene producer: started when the

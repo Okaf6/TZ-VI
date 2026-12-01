@@ -581,6 +581,16 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
+/// Why [`host_pipeline`] just gave `this` none (none bound counts as not made
+/// yet), for `crate::draw::drop_line`.
+#[cfg(windows)]
+pub(crate) fn absent(this: This) -> Absent {
+    if this.is_null() {
+        return Absent::NotYet;
+    }
+    make::absent(&pipeline(this).host)
+}
+
 /// The host pipeline of a title pipeline for a draw under the console's
 /// sample mask: its pixel shader discards the pixels the mask leaves out
 /// (`victory_shader::emit::with_pixel_mask`). `None` while it is being made
@@ -1290,6 +1300,8 @@ mod library;
 pub(crate) mod loose_trace;
 #[cfg(windows)]
 mod make;
+#[cfg(windows)]
+pub(crate) use make::Absent;
 #[cfg(windows)]
 pub(crate) mod samplers;
 #[cfg(windows)]

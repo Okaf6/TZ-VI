@@ -77,9 +77,20 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_PASSES_HOT", "1"),
     // The layer's threads a frame waits for, above normal priority (foxhound: cutscene worst second 74.8 -> 63.8 ms)
     ("VICTORY_HELPER_PRIORITY", "1"),
-    // Shader writes into big write-combined copies stay on the card
-    ("VICTORY_WC_NO_BACK", "1"),
-    ("VICTORY_WC_NO_BACK_MIN_KB", "1024"),
+    // Not VICTORY_WC_NO_BACK=1 with VICTORY_WC_NO_BACK_MIN_KB=1024 (shader writes into
+    // big write-combined copies left on the card): on an RTX 5070 (2026-12-01, a busy
+    // street) bodies drew with arms black in patches, big triangles from characters
+    // across the screen and textures going and coming; without it far fewer, at 16.4
+    // fps against 15.3 (lowest tenth 14.5 against 11.9), 9.5 MB a frame copied back
+    // against 1.1. Its comment in shadow.rs names the cause: pages the title also
+    // writes lose the shaders' bytes, and other copies of those bytes never see them.
+    //
+    // Shader writes into title memory noted GPU-read-only are kept, not clipped
+    // (VICTORY_GPU_RO_SKIP, on in the layer): with VICTORY_GPU_RO_CHECK=1 the same run's
+    // compares found the card writing such pieces 131,072 times and more in 3.5
+    // minutes, all in the first 27 MB (noted read-only) of a 174 MB buffer at 0xb10000.
+    // 15.0 fps with them kept.
+    ("VICTORY_GPU_RO_SKIP", "0"),
     // The title's page-mapping copies kept without Windows views
     ("VICTORY_SOFT_VIEWS", "copies"),
     // Textures
@@ -135,6 +146,7 @@ const SETTINGS: &[(&str, &str)] = &[
     // The set the 2026-11-30 native 1440p route benches ran with (route2,
     // DLAA, every run recorded and checked frame by frame): 15.7 fps without
     // it, 17.4-18.4 with it (stack9), dips 12.7-15.7 instead of 8.8-10.
+    // Only on PCs with RAM to spare: [`card_all_for`] takes it out below.
     ("VICTORY_CARD_ALL", "1"),
     ("VICTORY_UAV_FOLD", "1"),
     ("VICTORY_WAIT_SHARE", "1"),
@@ -688,6 +700,39 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Whether a start gives every title buffer's copy a second side in the PC's
+/// memory (`VICTORY_CARD_ALL`), by the PC's RAM in bytes (`None`: not read,
+/// on as before): on 40 GiB or more.
+///
+/// The second sides are that much more of the PC's memory, made while the
+/// world loads and kept; the guard against them under pressure
+/// (`victory_gpu::shadow::card_for`) has no reading of the PC's memory yet
+/// then. An RTX 5070 with an i9-9900K and 32 GB (2026-12-01, a busy street,
+/// Series S, about 90 frame lines each): with them 13.0 fps, 78.8 ms a frame,
+/// 4.5 GB of the process paged out and the refreshes of copies 28.9 ms a
+/// frame (0.8 GB/s a thread, waiting on the pagefile); without 14.6 fps,
+/// 70.2 ms, 3.2 GB paged out, 24.4 ms. The 15.7-to-18.4 fps they gave in the
+/// 1440p benches is a PC with RAM to spare. (A "32 GB" PC reads under 32 GiB.)
+fn card_all_for(ram: Option<u64>) -> bool {
+    ram.is_none_or(|bytes| bytes >= 40 << 30)
+}
+
+/// The PC's RAM in bytes, if Windows says.
+#[cfg(windows)]
+fn total_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data, filled in by the call.
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a valid, correctly sized structure.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullTotalPhys)
+}
+
+#[cfg(not(windows))]
+fn total_ram() -> Option<u64> {
+    None
+}
+
 /// The settings of a start and whether it is the Series S profile: the
 /// options, what the menu saved over them (`menu`), `--set` over both.
 /// `streamline`: the folder with NVIDIA's files, if there is one.
@@ -726,6 +771,10 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         .unwrap_or(o.fps);
 
     let mut s: BTreeMap<String, String> = SETTINGS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    // (Before the menu's: a saved `VICTORY_CARD_ALL` still decides.)
+    if !card_all_for(total_ram()) {
+        s.remove("VICTORY_CARD_ALL");
+    }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     if !series_s {
         match res {
@@ -2069,7 +2118,9 @@ mod tests {
         let (s, series_s) = settings(&options(), &[], Some(dir));
         assert!(!series_s);
         for (k, v) in SETTINGS {
-            assert_eq!(s.get(*k).map(String::as_str), Some(*v), "{k}");
+            // (The second sides of copies follow this PC's RAM: `card_all_for`.)
+            let want = (*k != "VICTORY_CARD_ALL" || card_all_for(total_ram())).then_some(*v);
+            assert_eq!(s.get(*k).map(String::as_str), want, "{k}");
         }
         let get = |k: &str| s.get(k).map(String::as_str);
         assert_eq!(get("VICTORY_NATIVE_1440P"), Some("1"));
@@ -2121,6 +2172,30 @@ mod tests {
         o.framegen_ready = true;
         let (s, _) = settings(&o, &[], None);
         assert!(!s.contains_key("VICTORY_FSR_FRAMEGEN") && !s.contains_key("VICTORY_FRAMEGEN_X"));
+    }
+
+    #[test]
+    fn second_sides_of_copies_only_with_ram_to_spare() {
+        const GIB: u64 = 1 << 30;
+        // A "32 GB" PC as Windows reads it (32,683 MB), and 32 GiB itself.
+        assert!(!card_all_for(Some(32_683 << 20)));
+        assert!(!card_all_for(Some(32 * GIB)));
+        assert!(!card_all_for(Some(16 * GIB)));
+        assert!(card_all_for(Some(40 * GIB)));
+        assert!(card_all_for(Some(64 * GIB)));
+        // RAM not read: as before.
+        assert!(card_all_for(None));
+    }
+
+    #[test]
+    fn a_saved_card_all_decides_whatever_the_ram() {
+        for saved in ["1", "0"] {
+            let (s, _) = settings(&options(), &parse_menu(&format!("VICTORY_CARD_ALL={saved}\r\n")), None);
+            assert_eq!(s["VICTORY_CARD_ALL"], saved);
+        }
+        // An empty saved value unsets it.
+        let (s, _) = settings(&options(), &parse_menu("VICTORY_CARD_ALL=\r\n"), None);
+        assert!(!s.contains_key("VICTORY_CARD_ALL"));
     }
 
     #[test]

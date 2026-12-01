@@ -1415,6 +1415,7 @@ extern "system" fn present(
             overlay.map(|(_, copy, state)| (copy, state)),
             Shown { frame, resource, video, placement },
         );
+        land_frame_before(frame);
         called.end();
         #[cfg(feature = "diagnostics")]
         frame_ends();
@@ -1463,6 +1464,8 @@ extern "system" fn present(
     }
     #[cfg(not(windows))]
     let _ = (planes, plane_parameters);
+    #[cfg(windows)]
+    land_frame_before(frame);
     called.end();
     #[cfg(all(windows, feature = "diagnostics"))]
     frame_ends();
@@ -1567,10 +1570,59 @@ fn show_planes(
         return;
     }
     let shown = host.present_placed(texture, state, overlay, what.placement, what.frame, what.video);
+    if crate::host::land_frame() > 0 {
+        note_frame_sent(what.frame, crate::host::relay_mark());
+    }
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);
     #[cfg(not(feature = "diagnostics"))]
     let _ = (shown, what.resource);
+}
+
+/// With `crate::host::land_frame`: the last frames sent and the relay's mark
+/// behind each (what the line held when its present was given to it).
+#[cfg(windows)]
+static FRAMES_SENT: std::sync::Mutex<[(u64, u64); 4]> = std::sync::Mutex::new([(0, 0); 4]);
+
+/// Frame `frame` was given to the line: `mark` is everything sent by then.
+#[cfg(windows)]
+fn note_frame_sent(frame: u64, mark: u64) {
+    let mut sent = FRAMES_SENT.lock().unwrap_or_else(|e| e.into_inner());
+    sent[(frame % 4) as usize] = (frame, mark);
+}
+
+/// The mark of the newest frame sent at or before `frame` among those kept.
+#[cfg(windows)]
+fn mark_of(sent: &[(u64, u64); 4], frame: u64) -> Option<u64> {
+    sent.iter().filter(|&&(f, _)| f != 0 && f <= frame).max_by_key(|&&(f, _)| f).map(|&(_, mark)| mark)
+}
+
+/// At the end of the title's present of `frame`, with
+/// `crate::host::land_frame`: waits until what the frame before it sent (1)
+/// or what this frame sent (2) has landed. The frame before's present was
+/// sent before this call returns (by this thread, or by `behind`'s before
+/// `behind::present` returned); this frame's is, on `behind`'s way, once
+/// [`behind::sent_presents`] returns. A frame held unshown has no mark, and
+/// the one before it counts.
+#[cfg(windows)]
+fn land_frame_before(frame: u64) {
+    let depth = crate::host::land_frame();
+    if depth == 0 || frame < 2 {
+        return;
+    }
+    let target = if depth >= 2 {
+        if behind::on() {
+            behind::sent_presents();
+        }
+        frame
+    } else {
+        frame - 1
+    };
+    let mark = mark_of(&FRAMES_SENT.lock().unwrap_or_else(|e| e.into_inner()), target);
+    if let Some(mark) = mark {
+        let _waiting = crate::timeline::span("a present waits for frames to land");
+        crate::host::wait_landed(mark);
+    }
 }
 
 /// Whether frame `frame` is not shown, so the last frame shown stays on
@@ -1923,6 +1975,23 @@ const _: () = assert!(object::slots(&NEWER_FUNCTIONS) >= object::console_slots::
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    /// The frame before a present is waited for by its own mark; a frame held
+    /// unshown (no mark) leaves the one before it; none kept, no wait.
+    #[cfg(windows)]
+    #[test]
+    fn a_present_waits_for_the_mark_of_the_frame_before() {
+        let mut sent = [(0u64, 0u64); 4];
+        assert_eq!(mark_of(&sent, 5), None);
+        for (frame, mark) in [(3, 30), (4, 41), (6, 66)] {
+            sent[(frame % 4) as usize] = (frame, mark);
+        }
+        assert_eq!(mark_of(&sent, 4), Some(41));
+        // Frame 5 was held: present 6 waits for frame 4's mark.
+        assert_eq!(mark_of(&sent, 5), Some(41));
+        assert_eq!(mark_of(&sent, 6), Some(66));
+        assert_eq!(mark_of(&sent, 2), None);
+    }
 
     #[test]
     fn the_queue_table_has_room_after_its_last_method() {

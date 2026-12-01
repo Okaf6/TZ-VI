@@ -898,11 +898,29 @@ pub(crate) fn dropped_all() -> u64 {
 /// purpose, a list that is no `ID3D12GraphicsCommandList6`). The frame line
 /// gave one number: on an RTX 2080 SUPER (2026-12-01) 290 to 1,400 a frame in
 /// busy streets with no pipeline being made, which no line explained.
-static DROP_WHY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+///
+/// Drops made on purpose are kept apart from the ones lost. A run on the same
+/// card (2026-11-30, 482 frame lines of 3,000 draws or more) gave 1,023
+/// dropped a frame on average, up to 3,076, while no host pipeline had failed
+/// and about 2 were being made: "no host pipeline" also held the pipelines
+/// left out on purpose (ray-tracing resolves without the structure builder),
+/// and "else" every stage of the structure builder, which is off unless
+/// `VICTORY_BVH_BUILDER=1`. Neither is a missing object, so neither is a
+/// reason to fix; counted with the others they hid the ones that are.
+static DROP_WHY: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+/// Not made yet (queued, being made, put off for memory), or none bound.
 const NO_PIPELINE: u8 = 0;
 const OTHER_KIND: u8 = 1;
 const BIND_REFUSED: u8 = 2;
 const ELSE: u8 = 3;
+/// On purpose: a pipeline left out (`crate::pipeline::Absent::LeftOut`).
+const LEFT_OUT: u8 = 4;
+/// On purpose: a stage of the structure builder while it does not run.
+const BUILDER_OFF: u8 = 5;
+/// A host pipeline refused, or a shader that does not translate.
+const FAILED: u8 = 6;
+/// Rectangles no pipeline here can draw (indexed, or too many to expand).
+const RECTS: u8 = 7;
 
 thread_local! {
     /// The reason [`State::prepare_for`] or [`State::bind`] last refused for,
@@ -915,6 +933,16 @@ fn refuse(why: u8) {
     LAST_WHY.with(|w| w.set(why));
 }
 
+/// The draw about to be refused as `this` has no host pipeline: refused for
+/// why it has none.
+fn refuse_absent(this: This) {
+    refuse(match crate::pipeline::absent(this) {
+        crate::pipeline::Absent::NotYet => NO_PIPELINE,
+        crate::pipeline::Absent::LeftOut => LEFT_OUT,
+        crate::pipeline::Absent::Failed => FAILED,
+    });
+}
+
 /// A draw, mesh dispatch or dispatch dropped: counted, by the reason last
 /// given on this thread ([`refuse`]).
 fn count_drop() {
@@ -925,13 +953,19 @@ fn count_drop() {
 
 /// Per frame of the last `frames`: why draws were dropped ([`DROP_WHY`]).
 pub(crate) fn drop_line(frames: f64) {
-    let [none, kind, bind, other] = std::array::from_fn::<f64, 4, _>(|i| DROP_WHY[i].swap(0, Ordering::Relaxed) as f64 / frames);
-    if none + kind + bind + other == 0.0 {
+    let [none, kind, bind, other, left_out, builder, failed, rects] =
+        std::array::from_fn::<f64, 8, _>(|i| DROP_WHY[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    let lost = none + kind + bind + other + failed + rects;
+    let on_purpose = left_out + builder;
+    if lost + on_purpose == 0.0 {
         return;
     }
     tracing::info!(
-        "draws and dispatches dropped per frame, by why: {none:.0} no host pipeline, {kind:.0} a pipeline of another \
-         kind, {bind:.0} their binding refused, {other:.0} else (a grid past the host's limits, left out on purpose)"
+        "draws and dispatches dropped per frame, by why: {lost:.0} lost ({none:.0} no host pipeline yet, {failed:.0} \
+         their host pipeline failed, {kind:.0} a pipeline of another kind, {bind:.0} their binding refused, {rects:.0} \
+         rectangles not drawable here, {other:.0} else: a grid past the host's limits, a list without mesh shaders); \
+         {on_purpose:.0} on purpose ({left_out:.0} pipelines left out, {builder:.0} stages of the ray-tracing structure \
+         builder, which is off)"
     );
 }
 /// A root SRV's dynamic slot in a list, and the host copy it shows.
@@ -2777,7 +2811,7 @@ impl State {
             .filter(|_| sample_mask_on())
             .and_then(|_| crate::pipeline::host_pipeline_masked(self.pipeline as This));
         let Some(p) = masked.or_else(|| crate::pipeline::host_pipeline(self.pipeline as This)) else {
-            refuse(NO_PIPELINE);
+            refuse_absent(self.pipeline as This);
             return false;
         };
         // The tracking of what the host list already has (`host_roots` and the
@@ -5143,6 +5177,7 @@ impl State {
         }
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+            refuse(BUILDER_OFF);
             count_drop();
             #[cfg(feature = "diagnostics")]
             {
@@ -5156,7 +5191,7 @@ impl State {
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "a dispatch without a host pipeline dropped"
             );
-            refuse(NO_PIPELINE);
+            refuse_absent(self.pipeline as This);
             count_drop();
             #[cfg(feature = "diagnostics")]
             {
@@ -6590,6 +6625,9 @@ impl State {
         let ran = ready
             && expanded.is_some()
             && (!rects || self.rectangles(list, vertices, first));
+        if ready && !ran {
+            refuse(RECTS);
+        }
         if ran {
             // Rectangles were expanded into their own vertex buffers.
             let (count, from) = if rects {
@@ -6784,6 +6822,7 @@ impl State {
         let lost = self.topology == RECTANGLES && !self.completes_rects();
         if lost {
             once!("indexed rectangles not drawn");
+            refuse(RECTS);
         }
         let ran = !lost && self.prepare(list, true);
         if ran {
