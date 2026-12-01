@@ -69,11 +69,10 @@ Narrower while working: `cargo test -p victory-gpu --lib`, `cargo test -p victor
 `cargo clippy -p victory-gpu --all-targets -- -D warnings`.
 
 On a PC with a graphics card, victory-gpu's tests use the real card, and many of them at once on one device
-can bring the test process down: run them with `-- --test-threads=1` there. On CI (no card) they return early.
-
-One known failure was there before the work in `CLAUDE.md`, and it needs a card:
-`emit::bitcode::opt::tests::hw_tests::split_lds_wave32_read_after_read_barrier_coalescing_and_parity`
-(victory-shader).
+can bring the test process down. On an RTX 2080 SUPER,
+`host::card_steps::tests::scoped_uav_barriers_sync_multilevel_uav_writes_on_gpu` ends the process
+(`0xc0000409`) and the card's tests after it report FAILED; run the others by module there
+(`cargo test -p victory-gpu --lib pool::tests`). On CI (no card) they return early.
 
 Never run `cargo fmt` here: the tree is not rustfmt-clean and there is no format gate (`AGENTS.md`).
 
