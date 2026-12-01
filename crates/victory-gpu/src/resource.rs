@@ -3638,6 +3638,36 @@ pub(crate) fn ask_flush(kind: u8) {
     FLUSH_ASKED.fetch_max(kind, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The next flush was asked for the windows ([`make_room_for_windows`]), not by a key.
+#[cfg(windows)]
+static FLUSH_FOR_WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A window of title memory was turned away from the card for want of room (`shadow`): idle
+/// texture copies go at the next look, as F8 lets them, at most every five seconds. On a card
+/// with little memory the windows are what the card waits on: an indirect execution that
+/// reads one in the PC's memory took 11.7 µs against 0.6 on the card (PIX, RTX 2080 SUPER,
+/// 2026-11-30), its meshlet, index and vertex fetched one after another over the bus, where
+/// a texture in the PC's memory is a fetch a pixel the card caches. Textures that come back
+/// are made whole in the PC's memory when the card is still short ([`full_in_pc`]): none
+/// shows blurred. Counted in [`WINDOW_FLUSHES`].
+#[cfg(windows)]
+pub(crate) fn make_room_for_windows() {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::coarse_ms();
+    let last = LAST.load(Relaxed);
+    if (last != 0 && now < last.saturating_add(5_000)) || LAST.compare_exchange(last, now.max(1), Relaxed, Relaxed).is_err() {
+        return;
+    }
+    FLUSH_FOR_WINDOWS.store(true, Relaxed);
+    WINDOW_FLUSHES.fetch_add(1, Relaxed);
+    ask_flush(FLUSH_SOFT);
+}
+
+/// Flushes asked for the windows since the start ([`make_room_for_windows`]).
+#[cfg(windows)]
+pub(crate) static WINDOW_FLUSHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What a copy must have been idle for to go at a flush of `kind`: one only
 /// its texture holds, and one that slots show (by their tables' stamps;
 /// longer, as for those a copy in use does not say so itself). Never nothing:
@@ -4023,7 +4053,13 @@ pub(crate) fn let_go_idle() {
         tracing::info!(
             "texture flush ({}): {} host copies let go, {} MB: {went} held by their texture alone ({} MB), {slot_went} shown by \
              slots ({} MB); the card used {} MB of a budget of {} MB before it",
-            if flush == FLUSH_HARD { "F7" } else { "F8" },
+            if flush == FLUSH_HARD {
+                "F7"
+            } else if FLUSH_FOR_WINDOWS.swap(false, Relaxed) {
+                "for the windows"
+            } else {
+                "F8"
+            },
             went + slot_went,
             (bytes + slot_bytes) >> 20,
             bytes >> 20,

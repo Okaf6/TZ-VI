@@ -9,19 +9,27 @@ before changing memory placement, barriers, the texture queue or the translator'
 ## The test machine
 
 RTX 2080 SUPER 8 GB (PCIe 3.0, a VRAM budget of 6.8 to 7.2 GB as Windows reports it), Ryzen 7 7800X3D,
-32 GB of RAM (running at 3600 MT/s; the sticks are rated 6000), Windows 11 Insider. Series S profile, scene
+32 GB of RAM (DDR5 at 5600 MT/s), Windows 11 Insider. Series S profile, scene
 1280x720 (DLSS Quality) to a 1920x1080 window, frame generation off. The goal: a steady 30 fps.
 
 ## Where it stands
 
-| | at the start | now |
-|---|---|---|
-| fps in a busy street | 3 to 12 | 16 to 21 (25 to 33 in lighter views) |
-| card's time a frame | 50 to 250 ms (paging) | 47 to 53 ms |
-| longest wait for new memory | 501 ms | 8 ms |
-| dropped draws a frame | up to 2,700 (RAM exhausted) | 70 to 1,400, by scene |
+| | at the start | 2026-12-01 morning | 2026-12-01 evening |
+|---|---|---|---|
+| fps in a busy street | 3 to 12 | 16 to 21 | 16 to 19 (25 to 33 in lighter views) |
+| card's time a frame | 50 to 250 ms (paging) | 47 to 53 ms | 36 to 39 ms in the diagnostics runs; 46 to 53 in play |
+| submitting thread a frame | | 20 to 45 ms | 40 to 44 ms |
+| longest wait for new memory | 501 ms | 8 ms | 8 ms |
+| freezes when a shader is new | | up to 1 s | none (SHADER WAIT SMOOTH) |
+| dropped draws a frame | up to 2,700 (RAM exhausted) | 70 to 1,400, by scene | 95 to 1,700 (SMOOTH leaves new pipelines' draws out) |
 
-The card is the limit (95 to 100 % busy). PIX (one frame of the street, `EOP to EOP` timing with NVIDIA's
+The last F3 of the day (release build, HALF, Series S 640x360 DLSS Ultra Performance, 7,243 draws): 19 fps,
+the card 52.7 ms and 100 % busy, the CPU 62 %, VRAM 6.4 of 7.0 GB, RAM 30.8 of 31 GB with 0.4 GB free, 1,943
+textures in PC memory (0.1 GB), 1,032 draws dropped. The diagnostics runs that measured each step were in the
+same street but a minute each; a release run's frame rate moves with the scene's draw count (6,300 to 8,000)
+and with the PC's free RAM, so the next work starts with measuring that properly (Next steps, 1).
+
+The card was the limit (95 to 100 % busy); since the window work both sides are near 40 ms. PIX (one frame of the street, `EOP to EOP` timing with NVIDIA's
 counters) showed where its time goes:
 
 - `ExecuteIndirect` 55 % of the frame, `Dispatch` 21 %, `DispatchMesh` 12 %, copies 5 %.
@@ -125,8 +133,35 @@ describe; its source is not published):
   line (82 %) first and the windows had up to 90 %. `resource.rs` `line_for_with`: on small cards the textures'
   line drops by the same share (`window_extra_percent`; 70 % at HALF on a 7,114 MB budget); textures past it
   go to the PC's memory whole.
+- Textures make way for windows: on an 8 GB card a window turned away for room asks for the F8 flush
+  (`resource::make_room_for_windows`, at most every 5 s; idle 3 s alone or 10 s in slots), so idle texture
+  copies leave the card for the windows. A window in the PC's memory costs a chain of dependent reads over the
+  bus per draw; a texture there a cached fetch per pixel. Textures that come back while the card is short are
+  made whole in the PC's memory. The log line says "texture flush (for the windows)". Not measured yet.
 - Seen in F3 on the test machine: RAM 29 to 31 GB of 31 in use (the game 24 GB), 0.2 to 1.7 GB free; paging
-  is a stutter of its own. Close other programs; XMP/EXPO.
+  is a stutter of its own. Close other programs.
+- Run 192716 (HALF, 640x360): the card 46 ms a frame (51 to 67 before), 89 % busy, 6.0 of 6.7 GB; 1,072 MB of
+  windows moved, 4.2 GB more asked for. The card held 2,364 MB of texture copies (all in slots, none idle: the
+  flush for the windows let 7 to 39 MB go), 1,993 MB of copies of title memory, about 2.2 GB of targets and the
+  rest. The submitting thread 38 to 41 ms a frame: refreshes 12.2, waiting for the heaps' records 5.6, card
+  copies 5.0, the heaps' records and the sweep 4.0, the write watch 3.4.
+- Diagnostics run 194241 (HALF, same street): refreshes in front of submissions 0.9 ms sifting and 9.9 ms
+  copying on the threads; the heaps' records 10.5 ms a frame on their thread (335,097 slots looked at, 368
+  changed heap pages; 2.7 asking, 4.6 reading and comparing, 2.8 making); the guards: 602 blocks made read-only
+  a frame, 19.4 ms changing protections and 24.3 ms waiting for the guards' lock over all threads. And: "the
+  5222 MB of windows lie over 3816 MB of title memory": a window is its 4 MiB cell and `reach` (2 MiB) past it,
+  so 772 windows of 6 MB each hold 2 MB of the next cell twice (copied twice, on the card twice).
+  `VICTORY_WINDOW_GROW=1` (off; no run recorded) cuts each window to what is asked for in its cell (1,700 of
+  3,100 MB in run nv-1127-k): tried in run 195137 (diagnostics, same street): 4,727 MB of windows over 3,968 MB
+  (19 % twice, against 37 %), the card's lists 39 to 46 ms against 42 to 52, but 6,975 growths in three
+  minutes (a new buffer each, and its slots made again: 769,000 to 935,000 heap slots looked at a frame
+  against 335,000) put the submitting thread at 48 to 54 ms against 36. `shadow.rs` `whole_after`
+  (`VICTORY_WINDOW_GROW_WHOLE_AFTER`, 2): a cell's window that grows a second time takes its whole cell, so
+  a cell grows twice at most. Run 200421 (diagnostics, same street, with it): 4,316 MB of windows over 3,511
+  MB, the card's lists 36 to 39 ms, the submitting thread 40 to 44 ms, 474,000 to 548,000 heap slots a frame,
+  1,115 MB of windows on the card; both sides near 40 ms against the card's 47 before. `grow()` is now on by
+  default on 8 GB cards (`VICTORY_WINDOW_GROW=0` turns it off). Nothing broken seen on screen. `VICTORY_GUARD_HOT` was not changed: with
+  `VICTORY_FAULT_UNLOCKED=1` it killed the title twice in a minute (`docs/linux-proton.md`).
 - Not done: upstream's 0.7 GB less for render targets. The two levers in the tree (`VICTORY_LAZY_TWINS`,
   `VICTORY_ALIAS_TARGETS`) are off because they left block artifacts; it needs a measured run
   (`resource::targets_census`).
@@ -152,25 +187,45 @@ or less (`-SeriesX` overrides).
   index, so no cheap signal says a source changed. Not done.
 - A lower scene resolution (540, 360): the card's time follows the number of draws, not the pixels.
 
-## Plans
+## Next steps (in this order)
 
-1. **Dropped draws.** Read `drop_line` in a busy street (no pipeline, another kind, binding refused, else)
-   and fix the largest reason; dropped draws are missing objects for a frame, much of the flicker seen.
-2. **The rest of the hot windows.** About 3.7 GB still asked for every frame stays in system memory.
-   Candidates: windows moved in parts (only the pages draws read), a smaller texture share once the hot
-   windows are on the card, and the copies of title buffers (not windows) by use as well.
-3. **Measure each step with PIX**, not by fps alone: the scene changes the draw count from 3,000 to 10,000.
-   `pixtool save-event-list` with `--counters=EOP*to*EOP* --counters=PCIe*Read*Bytes` needs Developer Mode
-   and an administrator shell.
-4. **The CPU side** once the card is under 33 ms: the submitting thread spends 20 to 45 ms a frame (refreshes
-   of title memory 6 to 16 ms, the write watch 4 to 5 ms, card copies 4 to 8 ms). Faster RAM (XMP/EXPO) helps
-   it directly.
-5. **More translator patterns** like the waterfall loop: look at the heaviest shaders' DXIL (`dump.rs`); the
-   heaviest seen so far were heavy in the title's own work (selects 10 to 15 %).
-6. **Measure the texture work in a run**: how many textures go to the PC's memory in a busy street and what
-   that costs the card (they are read over the bus), whether pop-in and blinking are gone, and TEXTURE QUALITY
-   MEDIUM or HALF on the 8 GB card (it frees card room for the hot windows of plan 2). Then render-target
-   memory (`targets_census`). When upstream publishes its rework, compare and take what is better.
+The goal is unchanged: a steady 30 fps, so both the card and the submitting thread under 33 ms a frame. Both
+sit near 40 ms in the measured street. Work one step at a time, build, and measure each in the same place
+before the next.
+
+1. **A fixed place and a fixed measure.** Pick one spot in the street (stand still, same time of day, same
+   camera) and compare runs there only: F3 for the frame rate, and the log lines `cardmeter` ("the card's time
+   per frame by kind of list") and "preparing per frame, the submitting thread" for each side. Close other
+   programs first: in the last run the PC had 0.4 GB of RAM free, and paging alone makes hitches. For the
+   breakdowns below use the diagnostics build (`cargo build --locked --profile diag -p victory --features
+   diagnostics`, put beside the game as `victory-diag.exe`; it shares the shader cache).
+2. **The CPU: refresh copying, 11 to 12.5 ms a frame** ("refreshes in front of submissions ... copying on the
+   threads", diagnostics). About 1,300 refreshes a frame copy something (of 7,700 to 8,500). Find what they
+   copy (`copystat`'s "copied from" lines name the biggest ranges, up to 12 MB a frame each) and whether the
+   same bytes are copied for more than one window (the windows still lie 23 % over each other: 4,316 MB over
+   3,511 MB). Copying a range once and sharing it, or copying only the pages the write watch found written
+   rather than whole ranges, are the leads.
+3. **The CPU: the heaps' records, 10 to 17 ms a frame on their thread**, which the submitting thread waits for
+   (up to 5.6 ms) ("descriptor records the title copied into its heap", diagnostics: 474,000 to 548,000 slots
+   looked at a frame over 420 to 640 changed heap pages; 2.7 ms asking, 4.6 reading and comparing, 2.8 making).
+   A changed page makes every slot on it looked at; looking only at the slots whose 32 bytes changed (compare
+   the page with the last copy of it first) could cut most of it. `descriptor.rs` `sync_heaps`.
+4. **The guards: 602 blocks made read-only a frame, 19.4 ms of protection changes and 24.3 ms waiting for the
+   guards' lock over all threads** ("asking about title memory per frame", diagnostics). The fault path is
+   already lock-free (`watch.rs` `settle`). Do not turn on `VICTORY_GUARD_HOT` blindly: with
+   `VICTORY_FAULT_UNLOCKED=1` it killed the title (`docs/linux-proton.md`). Try `VICTORY_GUARD_HOT=50` alone in a
+   diagnostics run, watch for crashes, and compare protection changes and refresh copying.
+5. **The card: the windows still in PC memory.** 1,115 MB of windows on the card of a 2,670 MB cap at HALF;
+   the card is full (6.4 of 7.0 GB): texture copies about 2.4 GB, copies of title memory about 2 GB, targets
+   and the rest about 2.2 GB. Try TEXTURE QUALITY LOW (gives the windows 41 % of the budget) and see whether the
+   card's time falls; then render-target memory (`resource::targets_census`, upstream's 0.7 GB).
+6. **Dropped draws.** With SHADER WAIT SMOOTH, draws whose pipeline is still being made are left out (95 to
+   1,700 a frame). Read `drop_line` in the street: what is left after the shaders are made is the real
+   problem. If brief dark frames show when entering new places, a screen pass waited out its 200 ms
+   (`pipeline/make.rs` `default_waits`); raise it before going back to COMPLETE.
+7. **When upstream publishes its texture and video memory rework**, compare it with `full_in_pc`,
+   `Quality` and `line_for_with` and keep what measures better; merge as "Keeping up with upstream" says.
+8. **More translator patterns** like the waterfall loop: the heaviest shaders' DXIL (`tests/dump.rs`).
 
 (Done: `native.rs`'s `loose_metadata_reads_version_0x403` is back, built from synthetic bytes, by upstream.)
 
@@ -188,7 +243,8 @@ PRESETS, VIDEO MEMORY LIMIT, the texture rework) is not in its published source.
 ## Settings used on the test machine
 
 In `%LOCALAPPDATA%\victory\victory-settings.txt` (the F1 menu's file, applied over the launcher's at every
-start): `VICTORY_PORT_CONSTANTS=0`, `VICTORY_RESIDENT_LATER=1`, `VICTORY_GROUP_WAITS=all`,
-`VICTORY_POOL_SMALL=1`, `VICTORY_CARD_WINDOWS_LATE=1`, `VICTORY_CARD_WINDOWS_MB=2048`,
-`VICTORY_TEXTURE_ROOM_PERCENT=65`, `VICTORY_MENU_S_RES=720`, `VICTORY_MENU_FRAMEGEN=0`. The defaults in the
-code now give most of these on 8 GB cards without the file.
+start), at the end of 2026-12-01: the old memory switches taken out by the first start's question (kept as
+`victory-settings.txt.before-v1`); `VICTORY_GROUP_WAITS=all`, `VICTORY_MENU_S_RES=360` (640x360, DLSS Ultra
+Performance), `VICTORY_MENU_FRAMEGEN=0`, `VICTORY_TEXTURE_QUALITY=half`. Everything else from the code's
+defaults on an 8 GB card: windows to the card late and sized to what is asked for (`VICTORY_WINDOW_GROW`),
+textures whole in PC memory when the card is full, SHADER WAIT SMOOTH, renderer port 1 off, resident later.

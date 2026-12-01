@@ -1128,6 +1128,11 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
     {
         WINDOW_ROOM_REFUSED[0].fetch_add(1, Ordering::Relaxed);
         WINDOW_ROOM_REFUSED[1].fetch_add(size, Ordering::Relaxed);
+        // On an 8 GB card idle textures make way for it (`resource::make_room_for_windows`).
+        #[cfg(windows)]
+        if small_card() {
+            crate::resource::make_room_for_windows();
+        }
         return None;
     }
     if WINDOW_CARD_BYTES.fetch_add(size, Ordering::Relaxed) + size > most {
@@ -9479,14 +9484,47 @@ fn fine() -> bool {
 /// keeps by the next pass. Until then the two windows are two copies of the
 /// same bytes: what shaders write through one reaches the other a frame
 /// late (copy back, then refresh).
+///
+/// On by default on 8 GB cards ([`small_card`]), where the windows do not fit the card: with
+/// [`whole_after`], in a busy street (RTX 2080 SUPER, diagnostics runs 194241 and 200421,
+/// 2026-12-01) the windows came to 4,316 MB over 3,511 MB of title memory against 5,222 over
+/// 3,816, the card's lists to 36-39 ms a frame against 42-52, and the submitting thread to
+/// 40-44 ms against 36-41: both sides about 40 ms against the card's 47. `VICTORY_WINDOW_GROW`
+/// `1` or `0` says otherwise.
 pub(crate) fn grow() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_GROW").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| match std::env::var("VICTORY_WINDOW_GROW") {
+        Ok(v) if v.trim() == "1" => true,
+        Ok(v) if v.trim() == "0" => false,
+        _ => {
+            let on = small_card();
+            tracing::info!(on, "windows grow to what is asked for (VICTORY_WINDOW_GROW unset: on 8 GB cards)");
+            on
+        }
+    })
 }
 
 /// The steps a growing window's ends lie on: each step it grows by is a new
 /// host buffer filled again, so not the 64 KiB page.
 const GROW_STEP: u64 = TAIL_STEP;
+
+/// Growths of each cell's window so far, by cell ([`grown`]).
+static CELL_GROWS: Mutex<BTreeMap<u64, u32>> = Mutex::new(BTreeMap::new());
+
+/// After how many growths a cell's window takes its whole cell
+/// (`VICTORY_WINDOW_GROW_WHOLE_AFTER`, 2; 0: never). Grown a step at a time, the windows of a
+/// busy street grew 6,975 times in three minutes (run 195137, 2026-12-01, RTX 2080 SUPER):
+/// each a new host buffer filled from title memory and every heap slot that showed the old one
+/// made again (769,000 to 935,000 slots looked at a frame against 335,000, the submitting
+/// thread 48 to 54 ms against 36), though the windows came to 4,727 MB over 3,968 MB of title
+/// memory against 5,222 over 3,816 and the card's lists took 39 to 46 ms against 42 to 52.
+fn whole_after() -> u32 {
+    static AFTER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *AFTER.get_or_init(|| {
+        let after = std::env::var("VICTORY_WINDOW_GROW_WHOLE_AFTER").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(2);
+        if after == 0 { u32::MAX } else { after }
+    })
+}
 
 /// The windows a longer window took the place of, by their host buffer
 /// ([`grow`]), kept here until nothing else holds them ([`let_go_taken_over`]).
@@ -9913,7 +9951,16 @@ fn grown(address: u64, end: u64, unsized_ask: bool, note: &dyn Fn(&Shadow)) -> O
     // The cell's window now (one at most begins in a cell), which the new
     // one takes in.
     let now = map.range((cell, 0)..(cell + WINDOW, 0)).next().map(|(&key, shadow)| (key, shadow.clone()));
-    let (from, to) = grown_extent(address, reach, now.as_ref().map(|(key, _)| *key));
+    let (mut from, mut to) = grown_extent(address, reach, now.as_ref().map(|(key, _)| *key));
+    // A cell that grows again and again takes the whole of it ([`whole_after`]).
+    if now.is_some() {
+        let mut grows = CELL_GROWS.lock().unwrap_or_else(|e| e.into_inner());
+        let n = grows.entry(cell).or_insert(0);
+        *n += 1;
+        if *n >= whole_after() {
+            (from, to) = (from.min(cell), to.max(cell + WINDOW));
+        }
+    }
     let shadow = made_window(from, to - from)?;
     if let Some((key, old)) = now {
         use windows::core::Interface;
