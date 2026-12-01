@@ -68,10 +68,12 @@ cargo xtask policy
 Narrower while working: `cargo test -p victory-gpu --lib`, `cargo test -p victory-shader --lib`,
 `cargo clippy -p victory-gpu --all-targets -- -D warnings`.
 
-Known failures that were there before the work in `CLAUDE.md`: `list::thin::tests::bindings_record_no_work`,
-`shader_cache::tests::every_switch_of_the_translator_is_in_the_key` (victory-gpu),
+On a PC with a graphics card, victory-gpu's tests use the real card, and many of them at once on one device
+can bring the test process down: run them with `-- --test-threads=1` there. On CI (no card) they return early.
+
+One known failure was there before the work in `CLAUDE.md`, and it needs a card:
 `emit::bitcode::opt::tests::hw_tests::split_lds_wave32_read_after_read_barrier_coalescing_and_parity`
-(victory-shader), and an unused `mb` in `copystat.rs` under `--all-features`.
+(victory-shader).
 
 Never run `cargo fmt` here: the tree is not rustfmt-clean and there is no format gate (`AGENTS.md`).
 

@@ -1,5 +1,52 @@
-# VIctory on NVIDIA
+# TZ-VIctory-NVIDIA
 
+A fork of **[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)**
+(VIctory on NVIDIA), tuned for **8 GB GeForce RTX cards**. The goal is a steady 30 frames a second in the
+open world. Everything VIctory-NVIDIA does is still here: DLSS, frame generation, the F1 menu and the F3
+panel. This fork adds work on memory placement, the shader translator and the overlay on top of it.
+
+> **This repository contains no game files, code or assets.** You need your own legally obtained copy of
+> the title. It is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA.
+> See [docs/asset-policy.md](docs/asset-policy.md).
+
+## What this fork adds
+
+It was measured on an RTX 2080 SUPER 8 GB (PCIe 3.0), a Ryzen 7 7800X3D and 32 GB of RAM, using the Series S
+profile with the scene at 1280x720 and DLSS Quality to 1080p. Frame generation was off.
+
+| | upstream on this PC | this fork |
+|---|---|---|
+| fps in a busy street | 3 to 12 | 16 to 21 (25 to 33 in lighter views) |
+| card's time a frame | 50 to 250 ms (paging) | 47 to 53 ms |
+| longest wait for new memory | 501 ms | 8 ms |
+
+- **Memory that fits an 8 GB card.** The texture queue leaves room for the title's hot memory. The title
+  memory that draws read every frame moves to the card's memory, the most-asked-for first. Frame
+  generation's share is capped on small cards. New memory is made resident without stalling the frame.
+- **A faster shader translator.** The console compiler's "waterfall" loops around relative register
+  moves run in one pass. In the heaviest culling shader that cut the DXIL by 13 % and took about 5 ms off the
+  card's frame.
+- **Renderer port 1 off by default.** With it on, the card read the title's constants over the bus, at 2.6 to
+  3.3 fps against 18.5.
+- **A shader cache that survives switching builds.** The cache of another build is set aside and brought
+  back, not deleted.
+- **A new overlay.** The frame-rate counter, the F3 panel and the F1 menu are drawn anti-aliased with the
+  system's fonts, see-through and colour-coded.
+- **Diagnostics in the release log.** It now says why draws are dropped, why memory is not moved, and how
+  often the title changes bindings.
+- **`scripts/play-rig.ps1`** picks Series S, no frame generation and a 70 % texture line on cards of
+  10 GB or less.
+
+The full account is in [CLAUDE.md](CLAUDE.md): what was measured with PIX, what was changed and why,
+what was tried and taken back, and the plans. To build it, see [BUILD.md](BUILD.md).
+
+There are no release downloads in this repository yet: build `victory.exe` yourself
+([BUILD.md](BUILD.md)). Upstream's releases run, but without the changes above.
+
+Everything below this point comes from upstream's README, with links pointed here where they matter. In it,
+"this fork" means VIctory-NVIDIA.
+
+---
 
 ## Frame generation: what your card supports
 
@@ -28,8 +75,14 @@
   to `victory.exe`, or `VICTORY_FIDELITYFX_DIR`, works too.
 
 ## Quick start: how to run it
-use BUILD.md to see how to build.
-CLAUDE.md for claude directions
+
+Build `victory.exe` as [BUILD.md](BUILD.md) says. [CLAUDE.md](CLAUDE.md) has the notes for working on the
+code with Claude Code (what was measured and changed, and the plans). Then:
+
+1. Put `target\release\victory.exe` into the folder of **your own dump** of the title's Xbox Series
+   build v1.0.2.1, next to `game_scarlett_master.exe`.
+2. Double-click it, or start `scripts\play-rig.ps1` for the settings picked for your card. Windows may say
+   the publisher is unknown (the file is not signed): "More info", then "Run anyway".
 
 Prompts follow the F1 settings only, nothing is detected: Xbox button prompts
 by default, keyboard keys when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on.
@@ -214,8 +267,8 @@ Install [Rust](https://rustup.rs) and the
 with "Desktop development with C++", then in PowerShell:
 
 ```powershell
-git clone https://github.com/trustno1-coder/VIctory-NVIDIA
-cd VIctory-NVIDIA
+git clone https://github.com/Okaf6/TZ-VIctory-NVIDIA
+cd TZ-VIctory-NVIDIA
 .\Get-NVIDIA-DLSS.cmd
 powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
@@ -281,16 +334,11 @@ title reads). Steam starts `victory.exe` itself:
 Options, requirements in full and the details are under
 [How to run it](#how-to-run-it).
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
-that runs an Xbox Series title natively on Windows from files **you** supply,
-tuned for **NVIDIA RTX** cards.
+Upstream VIctory-NVIDIA is a fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility
+layer that runs an Xbox Series title natively on Windows from files **you** supply, tuned for **NVIDIA
+RTX** cards.
 
-> **This repository contains no game files, code or assets.** You need your
-> own legally obtained copy of the title. It is not affiliated with or endorsed
-> by the title's developer or publisher, nor by NVIDIA. See
-> [docs/asset-policy.md](docs/asset-policy.md).
-
-## Built from many projects, and from running every one of them
+## Upstream: built from many projects, and from running every one of them
 
 This repository did not come from one place, and the base it stands on today
 is the end of a long comparison, not the start of the work.
@@ -308,7 +356,7 @@ carried what we learned to the next. Every pull request sent here was built
 and run on the same card before it was merged. No single project got here
 alone, and choosing the base that runs best was only one result of that work.
 
-### What this fork brings
+### What upstream VIctory-NVIDIA brings
 
 Not one fix but a long line of them: days of work, much of it around the clock,
 across every one of those codebases, more than 300 measured runs on the same
@@ -426,12 +474,12 @@ What foxhound brings:
 - an estimate of indirect light and of reflections in place of the title's ray
   tracing, and fewer stalls at scene cuts.
 
-What this fork has on top of it is under
-[What this fork brings](#what-this-fork-brings) above.
+What VIctory-NVIDIA has on top of it is under
+[What upstream VIctory-NVIDIA brings](#what-upstream-victory-nvidia-brings) above.
 
-## Where it stands
+## Where upstream stands (on a 12 GB card)
 
-Tested on one PC: Windows 11, Ryzen 7 9800X3D, 64 GB RAM, **GeForce RTX 5070
+For this fork on an 8 GB card, see [What this fork adds](#what-this-fork-adds). Upstream tested on one PC: Windows 11, Ryzen 7 9800X3D, 64 GB RAM, **GeForce RTX 5070
 12 GB**; the title's Xbox Series build v1.0.2.1, Series X profile, 2560x1440
 output, DLSS Quality. Frame rates are the layer's own count, in the opening
 rooms.
@@ -482,8 +530,8 @@ and later have this feature. GeForce GTX 10 series cards lack it even with the
 Agility SDK installed.
 
 ```powershell
-git clone https://github.com/trustno1-coder/VIctory-NVIDIA
-cd VIctory-NVIDIA
+git clone https://github.com/Okaf6/TZ-VIctory-NVIDIA
+cd TZ-VIctory-NVIDIA
 copy victory.example.toml victory.toml      # then set game_dir to your dump's folder, outside this one
 .\Get-NVIDIA-DLSS.cmd                        # once: NVIDIA's DLSS and frame generation files, about 70 MB
 .\Get-D3D12.cmd                              # once, Windows 10 only: Microsoft's newer Direct3D 12 runtime, about 22 MB
@@ -557,6 +605,9 @@ to check memory on systems with 32 GB of RAM or GPUs with 8 GB of VRAM.
 
 A tree of other people's work with a little on top; the history is kept.
 
+- **[VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)** by trustno1-coder and its
+  contributors: the base of this fork. Everything in it, from DLSS and frame generation to the F1 menu,
+  the F3 panel and the launchers, is their work. This fork's changes are listed in [CLAUDE.md](CLAUDE.md).
 - **[foxhound](https://github.com/readmet3xt-lab/foxhound)** by
   readmet3xt-lab: the base of this fork since 2026-11-26, and through it:
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
