@@ -43,6 +43,25 @@ what was tried and taken back, and the plans. To build it, see [BUILD.md](BUILD.
 There are no release downloads in this repository yet: build `victory.exe` yourself
 ([BUILD.md](BUILD.md)). Upstream's releases run, but without the changes above.
 
+## Kept up with upstream
+
+Merged up to upstream's `main` of 2026-12-01 (`5fabb46e`, tagged `v2026.12.01.01-test`), except
+upstream's new look for the F1 menu and F3 panel: this fork keeps its own overlay. What came over:
+
+- **The loader:** late faults resume through the console instruction replacements recorded for them
+  (issue 2393), and the SSE4a replacement is off by default (`VICTORY_PATCH_SSE4A=1` turns it on).
+- **Tests:** the 0x403 metadata test is built from synthetic bytes, and the split-LDS test reads its load.
+  The clippy fixes upstream made overlapped ours.
+- **Docs:** `AGENTS.md`'s rules for issues and pull requests, `CONTRIBUTING.md`, and the `needs-logs`
+  workflow.
+
+**Not here yet:** the texture and video memory rework of upstream's `v2026.12.01.01-test` release (no
+texture pop-in, TEXTURE QUALITY, safe start with Shift, less memory for render targets). It is not in
+upstream's published source, only in that release's `victory.exe`, and will be merged when upstream
+publishes it. The same goes for the F1 menu's pages, PRESETS and VIDEO MEMORY LIMIT, which upstream's
+[F1 guide](https://github.com/trustno1-coder/VIctory-NVIDIA#the-f1-menu-every-setting-explained)
+describes for its release builds.
+
 Everything below this point comes from upstream's README, with links pointed here where they matter. In it,
 "this fork" means VIctory-NVIDIA.
 

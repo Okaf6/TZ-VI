@@ -117,10 +117,22 @@ or less (`-SeriesX` overrides).
    it directly.
 5. **More translator patterns** like the waterfall loop: look at the heaviest shaders' DXIL (`dump.rs`); the
    heaviest seen so far were heavy in the title's own work (selects 10 to 15 %).
-6. **A test to write again:** `native.rs` had `loose_metadata_reads_version_0x403`, which held 0x118 bytes of
-   metadata the title handed over. That is the title's data (`cargo xtask policy` refuses it) and it was taken
-   out before this repository was published. It should come back with synthetic bytes of the same layout
-   (version 0x403, a 0x60-dword compute program, a sampler, an SRV, a UAV and a CBV).
+6. **Upstream's texture and video memory rework** (release `v2026.12.01.01-test`) once its source is
+   published: it touches `resource.rs`'s texture queue, which this work changed for 8 GB cards (`line_for`,
+   `window_room_kept`), so merge it by hand and measure the street again.
+
+(Done: `native.rs`'s `loose_metadata_reads_version_0x403` is back, built from synthetic bytes, by upstream.)
+
+## Keeping up with upstream
+
+This repository's history starts at one commit, so git does not know upstream as an ancestor. The base of
+that commit is upstream `47f453b3` (2026-11-30). Since then it has been merged up to `5fabb46e`
+(2026-12-01). For the next merge, add upstream as a remote, then
+`git diff 5fabb46e <new upstream> -- . ':!README.md' ':!CLAUDE.md' > up.patch` and `git apply -3 up.patch`.
+Leave out `host/menu.rs`, `host/panel.rs` and `host/font.rs` from any change that is only upstream's look
+for the menu (its PR 4634, `3bde4923`): this fork keeps `host/ui.rs`. Then bring each new setting over into
+our menu by hand. Upstream's README F1 guide describes its release builds, some of whose code (pages,
+PRESETS, VIDEO MEMORY LIMIT, the texture rework) is not in its published source.
 
 ## Settings used on the test machine
 
