@@ -5538,6 +5538,12 @@ mod tests {
     /// `VICTORY_RANGE_LOCK`: a read in place of one view never waits for
     /// the remapping of another, and a read of the view being remapped
     /// never meets its gap.
+    ///
+    /// The other tests of this process map and unmap title memory at the same
+    /// time, some of it as a change of all of it, which a read apart rightly
+    /// waits for; one of five tries has to see no wait at all (CI, 2026-12-01:
+    /// 4,633 refusals in one try on a two-core runner). A range lock that took
+    /// all would refuse in every try.
     #[test]
     fn a_read_by_range_waits_only_for_a_remapping_that_meets_it() {
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -5556,44 +5562,51 @@ mod tests {
             (x as *mut u8).write(1);
             ((y + PAGE + 5) as *mut u8).write(2);
         }
-        let stop = std::sync::Arc::new(AtomicBool::new(false));
-        let refused = std::sync::Arc::new(AtomicU64::new(0));
-        let apart = {
-            let (stop, refused) = (stop.clone(), refused.clone());
-            std::thread::spawn(move || {
-                let mut reads = 0u64;
-                while reads == 0 || !stop.load(Ordering::Relaxed) {
-                    let Some(_reading) = victory_gpu::title_memory_reading_of_now(x, 3 * PAGE) else {
-                        refused.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    };
-                    // SAFETY: the view is never changed.
-                    assert_eq!(unsafe { (x as *const u8).read_volatile() }, 1);
-                    reads += 1;
-                }
-                reads
-            })
-        };
-        let meeting = {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                let mut reads = 0u64;
-                while reads == 0 || !stop.load(Ordering::Relaxed) {
-                    let _reading = victory_gpu::title_memory_reading_of(y + PAGE + 5, 1);
-                    // SAFETY: mapped whenever no change of it is under way.
-                    assert_eq!(unsafe { ((y + PAGE + 5) as *const u8).read_volatile() }, 2);
-                    reads += 1;
-                }
-                reads
-            })
-        };
-        for _ in 0..2000 {
-            assert_eq!(XMemMapPhysicalPages(y as *mut c_void, 3, pages[3..].as_ptr()) as usize, y);
+        let mut refusals = Vec::new();
+        for _ in 0..5 {
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let refused = std::sync::Arc::new(AtomicU64::new(0));
+            let apart = {
+                let (stop, refused) = (stop.clone(), refused.clone());
+                std::thread::spawn(move || {
+                    let mut reads = 0u64;
+                    while reads == 0 || !stop.load(Ordering::Relaxed) {
+                        let Some(_reading) = victory_gpu::title_memory_reading_of_now(x, 3 * PAGE) else {
+                            refused.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        };
+                        // SAFETY: the view is never changed.
+                        assert_eq!(unsafe { (x as *const u8).read_volatile() }, 1);
+                        reads += 1;
+                    }
+                    reads
+                })
+            };
+            let meeting = {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut reads = 0u64;
+                    while reads == 0 || !stop.load(Ordering::Relaxed) {
+                        let _reading = victory_gpu::title_memory_reading_of(y + PAGE + 5, 1);
+                        // SAFETY: mapped whenever no change of it is under way.
+                        assert_eq!(unsafe { ((y + PAGE + 5) as *const u8).read_volatile() }, 2);
+                        reads += 1;
+                    }
+                    reads
+                })
+            };
+            for _ in 0..2000 {
+                assert_eq!(XMemMapPhysicalPages(y as *mut c_void, 3, pages[3..].as_ptr()) as usize, y);
+            }
+            stop.store(true, Ordering::Relaxed);
+            assert!(apart.join().expect("the reader apart never faulted") > 0);
+            assert!(meeting.join().expect("the reader of the remapped view never faulted") > 0);
+            refusals.push(refused.load(Ordering::Relaxed));
+            if refusals.last() == Some(&0) {
+                break;
+            }
         }
-        stop.store(true, Ordering::Relaxed);
-        assert!(apart.join().expect("the reader apart never faulted") > 0);
-        assert!(meeting.join().expect("the reader of the remapped view never faulted") > 0);
-        assert_eq!(refused.load(Ordering::Relaxed), 0, "a read apart from the remapping had to wait");
+        assert_eq!(refusals.last(), Some(&0), "a read apart from the remapping had to wait: {refusals:?}");
         assert_eq!(XMemMapPhysicalPages(a, 6, std::ptr::null()), a);
         assert_eq!(XMemFreePhysicalPages(6, pages.as_ptr()), 1);
     }
