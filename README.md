@@ -1,22 +1,5 @@
 # VIctory on NVIDIA
 
-> **Reporting a problem?** Please attach **both** logs from the run that went
-> wrong. Without them we can only guess. Paste `%LOCALAPPDATA%` into the address
-> bar of File Explorer for the default paths below. With `VICTORY_HOME` set,
-> look for `logs` there. `victory.exe config` shows the active `data_dir` for crash logs.
->
-> 1. **The play log**, in `%LOCALAPPDATA%\victory\logs\`: the newest
->    `victory-nvidia-play-<date>-<time>-<number>.log` (from `victory.exe`) or
->    `victory-nvidia-<date>-<time>.log` (from the script launcher). The window
->    shows its path at the start, on the line `Log: ...`.
-> 2. **The crash log**: `%LOCALAPPDATA%\VIctory\data\7952987A\crashes.log`, and,
->    if there is one from that run, the newest `victory-<date>-<time>-<number>.crash.log`
->    in `%LOCALAPPDATA%\VIctory\data\7952987A\temp\`.
->
-> Also say which GPU, Windows version (10 or 11) and release you used.
->
-> Many errors already have an answer in
-> [docs/troubleshooting.md](docs/troubleshooting.md): look there first.
 
 ## Frame generation: what your card supports
 
@@ -45,15 +28,8 @@
   to `victory.exe`, or `VICTORY_FIDELITYFX_DIR`, works too.
 
 ## Quick start: how to run it
-
-**The easy way: one file, nothing to build**
-
-1. Download `victory.exe` from the
-   [latest release](https://github.com/trustno1-coder/VIctory-NVIDIA/releases/latest).
-2. Put it into the folder of **your own dump** of the title's Xbox Series
-   build v1.0.2.1, next to `game_scarlett_master.exe`.
-3. Double-click it. Windows may say the publisher is unknown (the file is not
-   signed): "More info", then "Run anyway".
+use BUILD.md to see how to build.
+CLAUDE.md for claude directions
 
 Prompts follow the F1 settings only, nothing is detected: Xbox button prompts
 by default, keyboard keys when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on.
