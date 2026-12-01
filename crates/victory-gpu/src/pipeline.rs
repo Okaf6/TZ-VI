@@ -625,6 +625,12 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
+/// Host pipelines made by the workers since the start.
+#[cfg(windows)]
+pub(crate) fn made() -> u64 {
+    make::made()
+}
+
 /// Draws and dispatches asked of pipelines left out on purpose since the last
 /// call (ray-tracing passes without the structure builder).
 #[cfg(windows)]

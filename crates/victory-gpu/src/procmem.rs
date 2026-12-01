@@ -202,7 +202,27 @@ fn on() -> bool {
 /// not doubled.
 pub(crate) fn line() {
     static WALKING: AtomicBool = AtomicBool::new(false);
-    if !on() || WALKING.swap(true, Relaxed) {
+    // At most once a minute (`VICTORY_PROCESS_MEMORY_SECONDS`): the walk asks Windows of every
+    // region of the address space while the title maps and unmaps its pages, and in play it
+    // took 815 to 991 ms over 86,000 regions, every five seconds (run 180919, 2026-12-01).
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    static EVERY: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    let every = *EVERY.get_or_init(|| {
+        std::time::Duration::from_secs(
+            std::env::var("VICTORY_PROCESS_MEMORY_SECONDS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(60),
+        )
+    });
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < every) {
+            return;
+        }
+        if !on() || WALKING.load(Relaxed) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    if WALKING.swap(true, Relaxed) {
         return;
     }
     let started = std::thread::Builder::new().name("victory-process-memory".into()).spawn(|| {

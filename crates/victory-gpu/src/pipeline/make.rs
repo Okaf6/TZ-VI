@@ -548,25 +548,47 @@ pub(crate) fn hashes(p: &Pending) -> String {
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
-/// Waiting allowed per title frame, over all threads.
+/// SHADER WAIT in F1 (`VICTORY_SHADER_WAIT`): whether a draw whose pipeline is still being
+/// made holds the frame for it. SMOOTH (unset, the default) waits a few milliseconds and then
+/// leaves the draw out until it is made (an object missing for a few frames); COMPLETE
+/// (`full`) waits, as before: half a second a frame for a draw, up to 10 s for a pass over the
+/// screen. Waited for, every new pipeline in play was a freeze: two passes over the screen
+/// held the frames of run 180919 (2026-12-01, RTX 2080 SUPER, a new driver) 573 and 524 ms
+/// one after the other, and 134 pipelines were made in its first five minutes of play.
+fn complete_waits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_SHADER_WAIT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("full")))
+}
+
+/// The defaults of [`wait_budget`] and [`screen_budget`] for [`complete_waits`] and not:
+/// (a draw's per frame, a pass over the screen's) in milliseconds.
+fn default_waits(complete: bool) -> (u64, u64) {
+    if complete { (500, 10_000) } else { (16, 200) }
+}
+
+/// Waiting allowed per title frame, over all threads (`VICTORY_PIPELINE_WAIT_MS`, else
+/// [`default_waits`]).
 fn wait_budget() -> Duration {
     static BUDGET: OnceLock<Duration> = OnceLock::new();
     *BUDGET.get_or_init(|| {
         let millis = std::env::var("VICTORY_PIPELINE_WAIT_MS")
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(500);
-        tracing::info!(millis, "host pipeline wait budget per frame");
+            .unwrap_or(default_waits(complete_waits()).0);
+        tracing::info!(millis, complete = complete_waits(), "host pipeline wait budget per frame");
         Duration::from_millis(millis)
     })
 }
 
-/// As [`wait_budget`], for passes over the screen (`VICTORY_SCREEN_WAIT_MS`,
-/// 10 s; 0: like the others). Below the title's 30 s watchdog.
+/// As [`wait_budget`], for passes over the screen (`VICTORY_SCREEN_WAIT_MS`, else
+/// [`default_waits`]; 0: like the others). Below the title's 30 s watchdog.
 fn screen_budget() -> Duration {
     static BUDGET: OnceLock<Duration> = OnceLock::new();
     *BUDGET.get_or_init(|| {
-        let millis = std::env::var("VICTORY_SCREEN_WAIT_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10_000);
+        let millis = std::env::var("VICTORY_SCREEN_WAIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(default_waits(complete_waits()).1);
         Duration::from_millis(millis)
     })
 }
@@ -616,6 +638,15 @@ fn screen_early() -> bool {
 
 /// Pipelines queued and not made yet.
 static WAITING: AtomicU64 = AtomicU64::new(0);
+
+/// Pipelines the workers have made since the start (for the stats panel's
+/// SHADERS row).
+static MADE: AtomicU64 = AtomicU64::new(0);
+
+/// See [`MADE`].
+pub(crate) fn made() -> u64 {
+    MADE.load(Ordering::Relaxed)
+}
 
 /// Draws and dispatches (direct and indirect) asked of a pipeline left out on
 /// purpose ([`left_out`]), since the last [`take_left_out`].
@@ -1047,10 +1078,14 @@ fn wait_free_only() -> bool {
 /// are past their budget. In one run's world loading every screen wait that
 /// reached the 10 s budget ended without the pipeline (55 waits, 550 s) and
 /// 34 of the 43 waits after such a one ran out again, while every wait under
-/// 5 s got its pipeline. `VICTORY_SCREEN_WAIT_ONCE=1`; off by default.
+/// 5 s got its pipeline. `VICTORY_SCREEN_WAIT_ONCE=1`; on by default with SMOOTH shader waits
+/// ([`complete_waits`] off), so a pass waits its 200 ms once and not at every frame.
 fn screen_wait_once() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SCREEN_WAIT_ONCE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| match std::env::var("VICTORY_SCREEN_WAIT_ONCE") {
+        Ok(v) => v == "1",
+        Err(_) => !complete_waits(),
+    })
 }
 
 /// Waits for a build or a memory deferral. Returns whether the budget ran out.
@@ -1779,6 +1814,7 @@ fn workers() -> bool {
                             queue.compute_now -= usize::from(compute);
                             AVAILABLE.notify_all();
                         }
+                        MADE.fetch_add(1, Ordering::Relaxed);
                         if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
                             drained();
                         } else {

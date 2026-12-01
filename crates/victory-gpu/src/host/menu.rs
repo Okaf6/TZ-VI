@@ -166,7 +166,7 @@ const ABOUT_S_RES: [&str; 3] = [
 /// The note after the first Enter on it: the second one does it.
 const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
 /// The last line of the box: where this build comes from.
-const REPO: &str = "GITHUB.COM/TRUSTNO1-CODER/VICTORY-NVIDIA";
+const REPO: &str = "GITHUB.COM/OKAF6/TZ-VICTORY-NVIDIA";
 const RIM: u32 = 4;
 
 /// A setting: the variable, its name in the menu, the values it takes
@@ -230,11 +230,97 @@ const ABOUT_SHADOW_LIFT: [&str; 3] = [
     "APPLIES LIVE AND SAVES WITHOUT RESTARTING.",
 ];
 
+/// The page the menu shows (a row of its own at the top, drawn as tabs; never saved): the
+/// settings are grouped so that each page fits the box without scrolling.
+const PAGE: &str = "VICTORY_MENU_PAGE";
+const PAGES: &[(&str, &str)] = &[
+    ("", "PICTURE"),
+    ("lighting", "LIGHTING"),
+    ("memory", "MEMORY"),
+    ("framegen", "FRAME GEN"),
+    ("display", "DISPLAY"),
+    ("controls", "CONTROLS"),
+    ("advanced", "ADVANCED"),
+];
+
+/// The page setting `var` is on (a value of [`PAGES`]).
+fn page_of(var: &str) -> &'static str {
+    match var {
+        "VICTORY_MENU_DLSS" | "VICTORY_DLSS_PRESET" | "VICTORY_MENU_FPS" | "VICTORY_MENU_CONSOLE" | X_RES | S_RES | ADAPTER
+        | "VICTORY_BVH_BUILDER" | "VICTORY_HW_RT" => "",
+        "VICTORY_AMBIENT" | "VICTORY_SHADOW_LIFT" | "VICTORY_PROBE_NEUTRAL" | "VICTORY_AMBIENT_SPECULAR"
+        | "VICTORY_AMBIENT_AIR" | "VICTORY_WATER_LIGHT" | "VICTORY_LEAVE_OUT" => "lighting",
+        "VICTORY_TEXTURE_QUALITY" | "VICTORY_VRAM_BUDGET_MB" | "VICTORY_TEXTURE_NO_WAIT" | "VICTORY_PAINTED_EVERY"
+        | "VICTORY_WC_NO_BACK" | "VICTORY_SOFT_VIEWS" | "VICTORY_CARD_BUFFERS_MIN_KB" | "VICTORY_PORT_CONSTANTS" => "memory",
+        "VICTORY_MENU_FRAMEGEN" | "VICTORY_MENU_FG_TYPE" | "VICTORY_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
+        "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | "VICTORY_PANEL" | "VICTORY_FULLSCREEN" | "VICTORY_SHADER_WAIT" => "display",
+        "VICTORY_CONTROLS" | "VICTORY_MOUSE_CAPTURE" | "VICTORY_MNK" | BINDS | "VICTORY_VEHICLE_AUTO_CENTER"
+        | "VICTORY_IME_ENGLISH" => "controls",
+        _ => "advanced",
+    }
+}
+
+/// PRESETS: several settings at once (`VICTORY_PRESET`; CUSTOM: none). Left and right step
+/// through them without going round the ends.
+const PRESET: &str = "VICTORY_PRESET";
+const PRESETS: &[(&str, &str)] = &[
+    ("", "CUSTOM"),
+    ("ultraperformance", "ULTRA PERFORMANCE"),
+    ("low", "LOW"),
+    ("medium", "MEDIUM"),
+    ("high", "HIGH"),
+    ("veryhigh", "VERY HIGH"),
+    ("max", "MAX (HIGHEST QUALITY)"),
+];
+
+/// What each preset sets: the console and the picture, DLSS, ray tracing, the light rows,
+/// repainted textures and TEXTURE QUALITY. A change of any of these by hand makes it CUSTOM.
+fn preset_values(preset: &str) -> &'static [(&'static str, &'static str)] {
+    const LIGHT_ON: [(&str, &str); 3] = [("VICTORY_AMBIENT", "0.8"), ("VICTORY_AMBIENT_SPECULAR", "1"), ("VICTORY_AMBIENT_AIR", "1")];
+    macro_rules! preset {
+        ($console:expr, $res:expr, $res_value:expr, $dlss:expr, $rt:expr, $hw:expr, $light:expr, $painted:expr, $quality:expr) => {
+            &[
+                ("VICTORY_MENU_CONSOLE", $console),
+                ($res, $res_value),
+                ("VICTORY_MENU_DLSS", $dlss),
+                ("VICTORY_BVH_BUILDER", $rt),
+                ("VICTORY_HW_RT", $hw),
+                ($light[0].0, $light[0].1),
+                ($light[1].0, $light[1].1),
+                ($light[2].0, $light[2].1),
+                ("VICTORY_PAINTED_EVERY", $painted),
+                ("VICTORY_TEXTURE_QUALITY", $quality),
+            ]
+        };
+    }
+    const LIGHT_OFF: [(&str, &str); 3] = [("VICTORY_AMBIENT", ""), ("VICTORY_AMBIENT_SPECULAR", ""), ("VICTORY_AMBIENT_AIR", "")];
+    match preset {
+        "ultraperformance" => preset!("series-s", S_RES, "540", "performance", "", "", LIGHT_OFF, "", "low"),
+        "low" => preset!("series-s", S_RES, "540", "performance", "", "", LIGHT_ON, "", "half"),
+        "medium" => preset!("series-s", S_RES, "720", "quality", "", "", LIGHT_ON, "", "half"),
+        "high" => preset!("series-x", X_RES, "1080to1440", "quality", "", "", LIGHT_ON, "", "medium"),
+        "veryhigh" => preset!("series-x", X_RES, "1440", "dlaa", "1", "", LIGHT_ON, "", ""),
+        "max" => preset!("series-x", X_RES, "4k", "dlaa", "1", "1", LIGHT_ON, "4", ""),
+        _ => &[],
+    }
+}
+
+/// Whether a preset sets `var` ([`preset_values`]).
+fn preset_sets(var: &str) -> bool {
+    preset_values("max").iter().any(|(v, _)| *v == var) || var == X_RES || var == S_RES
+}
+
 /// The first value of each is what the launcher starts with.
 #[rustfmt::skip]
 const ITEMS: &[Item] = &[
-    // At the top: what holds the frame rate back, and what helps (panel.rs, `Advisor`; F2).
+    // At the top of every page: the page, drawn as tabs, and the presets.
+    Item { var: PAGE, label: "PAGE", values: PAGES, live: false },
+    Item { var: PRESET, label: "PRESETS", values: PRESETS, live: false },
+    // What holds the frame rate back, and what helps (panel.rs, `Advisor`; F2).
     Item { var: "VICTORY_ADVISOR", label: "WHAT LIMITS FPS (F2)", values: &[("0", "OFF"), ("1", "ON")], live: true },
+    // Textures and the card's memory (crate::resource `texture_quality`, host `vram_budget_cap`).
+    Item { var: "VICTORY_TEXTURE_QUALITY", label: "TEXTURE QUALITY", values: &[("", "FULL"), ("high", "HIGH"), ("medium", "MEDIUM"), ("half", "HALF"), ("low", "LOW")], live: false },
+    Item { var: "VICTORY_VRAM_BUDGET_MB", label: "VIDEO MEMORY LIMIT", values: &[("", "AUTO"), ("4096", "4 GB"), ("6144", "6 GB"), ("8192", "8 GB"), ("10240", "10 GB"), ("12288", "12 GB")], live: false },
     // The launcher's own choices.
     Item { var: "VICTORY_MENU_DLSS", label: "DLSS", values: &[("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultraperformance", "ULTRA PERFORMANCE"), ("dlaa", "DLAA (NATIVE)"), ("off", "OFF")], live: false },
     Item { var: "VICTORY_MENU_FRAMEGEN", label: "FRAME GENERATION", values: &[("0", "OFF"), ("2", "2X"), ("3", "3X"), ("4", "4X"), ("5", "5X"), ("6", "6X (MOST)")], live: false },
@@ -284,6 +370,8 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_WC_NO_BACK", label: "SKIP BIG COPY-BACKS", values: ON_UNSET, live: false },
     Item { var: "VICTORY_SOFT_VIEWS", label: "SOFT VIEWS (NO CUT FREEZES)", values: &[("copies", "ON"), ("", "OFF")], live: false },
     Item { var: "VICTORY_TEXTURE_NO_WAIT", label: "TEXTURE NO WAIT", values: ON_UNSET, live: false },
+    // Whether a draw waits for its pipeline (crate::pipeline::make `complete_waits`).
+    Item { var: "VICTORY_SHADER_WAIT", label: "SHADER WAIT", values: &[("", "SMOOTH (NO FREEZES)"), ("full", "COMPLETE (FREEZES)")], live: false },
     Item { var: "VICTORY_PAINTED_EVERY", label: "REPAINTED TEXTURES", values: &[("", "OFF"), ("1", "EVERY FRAME"), ("4", "EVERY 4 FRAMES")], live: false },
     Item { var: "VICTORY_RELAY", label: "RELAY (SPEED, TRIANGLES)", values: STAGES, live: false },
     Item { var: "VICTORY_CARD_STEPS", label: "CARD STEPS", values: STAGES, live: false },
@@ -306,6 +394,31 @@ const ITEMS: &[Item] = &[
 /// (`every_line_says_what_it_does`).
 fn about_item(var: &str) -> [&'static str; 3] {
     match var {
+        PAGE => [
+            "WHICH GROUP OF SETTINGS IS SHOWN. LEFT AND RIGHT",
+            "TURN THE PAGE. PRESETS AND THE ACTIONS ARE ON EVERY",
+            "PAGE.",
+        ],
+        PRESET => [
+            "SETS PICTURE, DLSS, RAY TRACING, LIGHT AND TEXTURE",
+            "QUALITY AT ONCE. ULTRA PERFORMANCE IS THE FASTEST, MAX",
+            "THE BEST LOOKING. CHANGING ONE OF THEM MAKES IT CUSTOM.",
+        ],
+        "VICTORY_SHADER_WAIT" => [
+            "SMOOTH: A NEW SHADER NEVER FREEZES THE GAME. WHAT IT",
+            "DRAWS IS MISSING FOR A FEW FRAMES UNTIL IT IS READY.",
+            "COMPLETE: WAITS FOR IT, A FREEZE EACH TIME. RESTART.",
+        ],
+        "VICTORY_TEXTURE_QUALITY" => [
+            "LOWER USES LESS VIDEO MEMORY AND LOOKS SOFTER UP CLOSE.",
+            "FULL KEEPS EVERY LEVEL. LOADING SCREENS AND MENU ART",
+            "STAY SHARP ON EVERY SETTING. NEEDS A RESTART.",
+        ],
+        "VICTORY_VRAM_BUDGET_MB" => [
+            "THE MOST VIDEO MEMORY THE GAME AIMS TO USE. AUTO IS",
+            "WHAT WINDOWS GIVES. SET IT UNDER THE SIZE OF THE CARD IF",
+            "OTHER PROGRAMS NEED ROOM. NEEDS A RESTART.",
+        ],
         "VICTORY_ADVISOR" => [
             "A LINE AT THE TOP SAYS WHAT HOLDS THE FRAME RATE BACK",
             "(THE CARD, THE CPU, SHADERS STILL BEING MADE) AND WHAT",
@@ -898,6 +1011,23 @@ fn hit_test_menu_box(
     Some(BoxHit { row, col })
 }
 
+/// The tabs of the PAGE row on the box's grid: each page's first column and its width in
+/// columns (its name and a column of space), from column 0. The painting and the clicks
+/// both read this ([`tab_at`]).
+fn tabs() -> impl Iterator<Item = (u32, u32, &'static (&'static str, &'static str))> {
+    PAGES.iter().scan(0u32, |at, page| {
+        let width = page.1.len() as u32 + 1;
+        let start = *at;
+        *at += width;
+        Some((start, width, page))
+    })
+}
+
+/// The page whose tab lies at column `col`.
+fn tab_at(col: u32) -> Option<&'static (&'static str, &'static str)> {
+    tabs().find(|&(start, width, _)| col >= start && col < start + width).map(|(.., page)| page)
+}
+
 /// Direction (`-1` or `+1`) for a click at character column `col` on setting row `row`.
 fn setting_step(row: usize, col: u32) -> isize {
     let lt_col = 2 + ITEMS[row].label.chars().count().max(27) as u32 + 1;
@@ -976,8 +1106,10 @@ fn paint_counter(fps: f64, per: u32, history: &[f32], height: u32) -> super::ui:
 
 /// The menu box, painted: its lines in their places on the grid mouse
 /// clicks are read against ([`hit_test_menu_box`]), in the system's
-/// letters; the line picked on a band of the accent colour, values in
-/// brackets as arrows around them, changed and live ones marked.
+/// letters. A header with the page's name; the PAGE row as tabs (one per
+/// page, where [`tabs`] puts them); each setting as its name and its value in
+/// a pill between arrows, changed ones with a dot and live ones tagged; the
+/// actions under a rule; what the line picked does in a card of its own.
 fn paint_menu(lines: &[String], scale: u32) -> super::ui::Canvas {
     use super::ui::{Canvas, Face, Font, palette::*};
     let (w, h) = size(scale);
@@ -985,27 +1117,52 @@ fn paint_menu(lines: &[String], scale: u32) -> super::ui::Canvas {
     let (wf, hf) = (w as f32, h as f32);
     let s = scale as f32;
     let (cell_w, cell_h, rim) = (CELL.0 as f32 * s, CELL.1 as f32 * s, RIM as f32 * s);
-    c.round_rect_with(0.0, 0.0, wf, hf, 7.0 * s, |t| GLASS_TOP.mix(GLASS, t).alpha(0.94));
-    c.round_outline(0.0, 0.0, wf, hf, 7.0 * s, 1.0, EDGE);
+    // The glass, a glow of the accent along its top, its edge.
+    c.round_rect_with(0.0, 0.0, wf, hf, 9.0 * s, |t| GLASS_TOP.mix(GLASS, t * 1.4).alpha(0.95));
+    c.round_rect_with(0.0, 0.0, wf, 26.0 * s, 9.0 * s, |t| ACCENT.alpha(0.10 * (1.0 - t)));
+    c.round_outline(0.0, 0.0, wf, hf, 9.0 * s, 1.0, EDGE);
     let px = |v: f32| (v * s).round() as u32;
-    let (title, body, bold, small) =
-        (Font::get(Face::Bold, px(8.5)), Font::get(Face::Sans, px(6.6)), Font::get(Face::Bold, px(6.6)), Font::get(Face::Sans, px(5.8)));
+    let (title, body, bold, small, tiny) = (
+        Font::get(Face::Bold, px(9.5)),
+        Font::get(Face::Sans, px(6.6)),
+        Font::get(Face::Bold, px(6.6)),
+        Font::get(Face::Sans, px(5.8)),
+        Font::get(Face::Bold, px(5.2)),
+    );
     let col = |n: usize| rim + n as f32 * cell_w;
     let line_y = |i: usize| rim + i as f32 * cell_h;
     let centred = |font: &Font, i: usize| line_y(i) + (cell_h - font.height as f32) / 2.0;
+    let right = wf - rim - 2.0 * s;
     let rows = 3..3 + ROWS;
     let last = lines.len().saturating_sub(1);
+    // The page shown, for the header (the PAGE row's value).
+    let page = lines
+        .iter()
+        .filter_map(|l| l.get(2..))
+        .find(|rest| rest.starts_with("PAGE "))
+        .and_then(|rest| Some(rest[rest.find(" < ")? + 3..rest.rfind(" >")?].trim().to_owned()));
+    let mut actions_ruled = false;
     for (i, line) in lines.iter().enumerate() {
         if i == 0 {
-            // The title, and on the right what closes the box.
-            let (name, hint) = line.split_once("  ").map_or((line.as_str(), ""), |(a, b)| (a, b.trim()));
-            c.round_rect(col(0), line_y(0) + 2.0 * s, 2.5 * s, 2.0 * cell_h - 4.0 * s, 1.25 * s, ACCENT);
-            c.text(title, col(0) + 6.0 * s, centred(title, 0), name, TEXT);
-            c.text_right(small, wf - rim - 2.0 * s, centred(small, 0), hint, FAINT);
+            // VICTORY, the page, and on the right what closes the box.
+            let (_, hint) = line.split_once("  ").map_or((line.as_str(), ""), |(a, b)| (a, b.trim()));
+            let mark = 13.0 * s;
+            let my = line_y(0) + (2.0 * cell_h - mark) / 2.0;
+            c.round_rect_with(col(0), my, mark, mark, 3.5 * s, |t| ACCENT.mix(VIOLET, t));
+            c.text(bold, col(0) + mark / 2.0 - bold.width("V") / 2.0, my + (mark - bold.height as f32) / 2.0, "V", GLASS.alpha(1.0));
+            let x = col(0) + mark + 5.0 * s;
+            let end = c.text(title, x, line_y(0) + 1.0 * s, "VICTORY", TEXT);
+            c.text(title, end + 3.0 * s, line_y(0) + 1.0 * s, "SETTINGS", DIM);
+            if let Some(page) = &page {
+                c.text(tiny, x, line_y(1) + 1.5 * s, &format!("{page} PAGE"), ACCENT);
+            }
+            let hint_w = small.width(hint) + 8.0 * s;
+            c.round_rect(right - hint_w, line_y(0) + 2.5 * s, hint_w, cell_h - 2.0 * s, 3.5 * s, TRACK);
+            c.text_right(small, right - 4.0 * s, centred(small, 0) + 0.5 * s, hint, DIM);
             continue;
         }
         if i == 1 {
-            c.text(small, col(0) + 6.0 * s, centred(small, 1), line, DIM);
+            c.text_right(small, right, centred(small, 1) + 1.0 * s, line, FAINT);
             c.hline(col(0), line_y(2) + cell_h / 2.0, wf - 2.0 * rim, 1.0, EDGE);
             continue;
         }
@@ -1015,51 +1172,99 @@ fn paint_menu(lines: &[String], scale: u32) -> super::ui::Canvas {
         if rows.contains(&i) {
             let picked = line.starts_with('>');
             let rest = line.get(2..).unwrap_or("");
-            if picked {
-                c.round_rect(rim * 0.5, line_y(i), wf - rim, cell_h, 4.0 * s, ACCENT.alpha(0.16));
-                c.round_rect(rim * 0.5 + 1.0 * s, line_y(i) + 1.5 * s, 2.5 * s, cell_h - 3.0 * s, 1.25 * s, ACCENT);
-            }
-            let label_colour = if picked { TEXT } else { TEXT.alpha(0.82) };
-            // A setting: `LABEL   < VALUE >MARK`, the `<` at the column clicks are read against.
-            if let (Some(lt), Some(gt)) = (rest.find(" < "), rest.rfind(" >"))
-                && gt > lt
+            let setting = rest.find(" < ").zip(rest.rfind(" >")).filter(|(lt, gt)| gt > lt);
+            // The PAGE row: tabs.
+            if let Some((lt, gt)) = setting
+                && rest[..lt].trim_end() == "PAGE"
             {
-                let label = rest[..lt].trim_end();
-                let value = rest[lt + 3..gt].trim();
-                let mark = &rest[gt + 2..];
-                c.text(body, col(2), centred(body, i), label, label_colour);
-                let arrow_col = 2 + lt + 1;
-                let arrow = if picked { ACCENT } else { FAINT };
-                c.text(bold, col(arrow_col), centred(bold, i), "<", arrow);
-                let end = c.text(bold, col(arrow_col + 2), centred(bold, i), value, if picked { ACCENT } else { TEXT });
-                let end = c.text(bold, end + 0.8 * cell_w, centred(bold, i), ">", arrow);
-                let mut x = end + 0.9 * cell_w;
-                if mark.contains('*') {
-                    let d = 3.5 * s;
-                    c.round_rect(x, line_y(i) + (cell_h - d) / 2.0, d, d, d / 2.0, FAIR);
-                    x += d + 0.8 * cell_w;
-                }
-                if mark.contains("LIVE") {
-                    let tw = small.width("LIVE");
-                    c.round_rect(x, line_y(i) + 3.0 * s, tw + 6.0 * s, cell_h - 6.0 * s, 3.0 * s, GOOD.alpha(0.18));
-                    c.text(small, x + 3.0 * s, centred(small, i), "LIVE", GOOD);
+                let current = rest[lt + 3..gt].trim();
+                for (start, width, (_, name)) in tabs() {
+                    let x = col(start as usize) + 0.5 * s;
+                    let tw = width as f32 * cell_w - 1.5 * s;
+                    let (y, th) = (line_y(i) + 0.5 * s, cell_h - 1.0 * s);
+                    let on = *name == current;
+                    if on {
+                        c.round_rect_with(x, y, tw, th, th / 2.0, |t| ACCENT.mix(VIOLET, t * 0.6));
+                        if picked {
+                            c.round_outline(x - 1.0 * s, y - 1.0 * s, tw + 2.0 * s, th + 2.0 * s, th / 2.0 + 1.0 * s, 1.0, TEXT.alpha(0.7));
+                        }
+                    } else {
+                        c.round_rect(x, y, tw, th, th / 2.0, TRACK);
+                    }
+                    let colour = if on { GLASS.alpha(1.0) } else { DIM };
+                    c.text(tiny, x + (tw - tiny.width(name)) / 2.0, y + (th - tiny.height as f32) / 2.0, name, colour);
                 }
                 continue;
             }
-            // An action, or a line of a list.
-            let colour = if picked { ACCENT } else { label_colour };
-            c.text(if picked { bold } else { body }, col(2), centred(body, i), rest.trim_end(), colour);
+            if picked {
+                c.round_rect(rim * 0.5, line_y(i), wf - rim, cell_h, 4.0 * s, ACCENT.alpha(0.14));
+                c.round_rect(rim * 0.5 + 1.0 * s, line_y(i) + 1.5 * s, 2.0 * s, cell_h - 3.0 * s, 1.0 * s, ACCENT);
+            }
+            let label_colour = if picked { TEXT } else { TEXT.alpha(0.80) };
+            if let Some((lt, gt)) = setting {
+                let label = rest[..lt].trim_end();
+                let value = rest[lt + 3..gt].trim();
+                let mark = &rest[gt + 2..];
+                let preset = label == "PRESETS";
+                let end = c.text(if preset { bold } else { body }, col(2), centred(body, i), label, if preset { TEXT } else { label_colour });
+                // Changed: a dot; applies at once: a tag.
+                let mut x = end + 4.0 * s;
+                if mark.contains('*') {
+                    let d = 3.2 * s;
+                    c.round_rect(x, line_y(i) + (cell_h - d) / 2.0, d, d, d / 2.0, FAIR);
+                    x += d + 3.0 * s;
+                }
+                if mark.contains("LIVE") {
+                    let tw = tiny.width("LIVE") + 5.0 * s;
+                    c.round_rect(x, line_y(i) + 2.0 * s, tw, cell_h - 4.0 * s, 2.5 * s, GOOD.alpha(0.16));
+                    c.text(tiny, x + 2.5 * s, centred(tiny, i), "LIVE", GOOD);
+                }
+                // The value in a pill from the column clicks read the `<` at, to the right edge.
+                let arrow_col = 2 + lt + 1;
+                let (vx, vy, vh) = (col(arrow_col) - 1.0 * s, line_y(i) + 1.0 * s, cell_h - 2.0 * s);
+                let vw = right - vx;
+                let tint = if preset { VIOLET } else { ACCENT };
+                c.round_rect(vx, vy, vw, vh, vh / 2.0, if picked { tint.alpha(0.20) } else { TRACK.alpha(0.06) });
+                let arrow = if picked { tint } else { FAINT };
+                c.text(bold, vx + 3.0 * s, centred(bold, i), "<", arrow);
+                c.text_right(bold, vx + vw - 3.0 * s, centred(bold, i), ">", arrow);
+                let shown = if picked { TEXT } else if preset { VIOLET } else { TEXT.alpha(0.9) };
+                c.text(bold, vx + (vw - bold.width(value)) / 2.0, centred(bold, i), value, shown);
+                continue;
+            }
+            // An action: under a rule, the first of them; ENTER on the one picked.
+            let name = rest.trim_end();
+            if ACTIONS.contains(&name) && !actions_ruled {
+                actions_ruled = true;
+                c.dashed(col(2), line_y(i) - 0.5 * s, wf - col(2) - rim - 2.0 * s, 2.5 * s, TEXT.alpha(0.22));
+            }
+            c.text(if picked { bold } else { body }, col(2), centred(body, i), name, if picked { ACCENT } else { label_colour });
+            if picked && ACTIONS.contains(&name) {
+                let tw = tiny.width("ENTER") + 6.0 * s;
+                c.round_rect(right - tw, line_y(i) + 2.0 * s, tw, cell_h - 4.0 * s, 2.5 * s, ACCENT.alpha(0.18));
+                c.text(tiny, right - tw + 3.0 * s, centred(tiny, i), "ENTER", ACCENT);
+            }
             continue;
         }
-        // Under the list: what the line picked does, the note, the link.
+        // Under the list: what the line picked does (in a card), the note, the link.
         if i == last && line == REPO {
-            c.text_right(small, wf - rim - 2.0 * s, centred(small, i), &line.to_ascii_lowercase(), FAINT);
+            c.text_right(tiny, right, centred(tiny, i), &line.to_ascii_lowercase(), FAINT);
         } else if i + 1 == last && !line.starts_with("* =") {
-            c.text(bold, col(0) + 6.0 * s, centred(bold, i), line, FAIR);
-        } else if line.starts_with("* =") {
-            c.text(small, col(0) + 6.0 * s, centred(small, i), line, FAINT);
+            let d = 3.2 * s;
+            c.round_rect(col(0) + 2.0 * s, line_y(i) + (cell_h - d) / 2.0, d, d, d / 2.0, FAIR);
+            c.text(bold, col(0) + 2.0 * s + d + 4.0 * s, centred(bold, i), line, FAIR);
+        } else if let Some(note) = line.strip_prefix("* = ") {
+            let d = 3.2 * s;
+            c.round_rect(col(0) + 2.0 * s, line_y(i) + (cell_h - d) / 2.0, d, d, d / 2.0, FAIR.alpha(0.7));
+            c.text(small, col(0) + 2.0 * s + d + 4.0 * s, centred(small, i), note, FAINT);
         } else {
-            c.text(body, col(0) + 6.0 * s, centred(body, i), line, DIM);
+            // The first of the three lines draws the card behind all three.
+            if i == 3 + ROWS + 1 {
+                let (y, ch) = (line_y(i) - 1.5 * s, 3.0 * cell_h + 3.0 * s);
+                c.round_rect(col(0), y, wf - 2.0 * rim, ch, 5.0 * s, TRACK.alpha(0.05));
+                c.round_rect(col(0), y + 2.0 * s, 2.0 * s, ch - 4.0 * s, 1.0 * s, VIOLET.alpha(0.8));
+            }
+            c.text(body, col(0) + 7.0 * s, centred(body, i), line, DIM);
         }
     }
     c
@@ -1131,7 +1336,11 @@ impl Menu {
     /// Row `row` is left out: the picture row of the console not picked.
     fn hidden(&self, row: usize) -> bool {
         let series_s = self.value(CONSOLE) == "series-s";
-        ITEMS.get(row).is_some_and(|i| if series_s { i.var == X_RES } else { i.var == S_RES })
+        let page = self.value(PAGE);
+        ITEMS.get(row).is_some_and(|i| {
+            let other_page = i.var != PAGE && i.var != PRESET && page_of(i.var) != page;
+            other_page || if series_s { i.var == X_RES } else { i.var == S_RES }
+        })
     }
 
     /// The rows shown, settings then actions.
@@ -1347,6 +1556,10 @@ impl Menu {
             .or_else(|| (own == Some(&self.values[i])).then_some(listed.len()))
             .map_or(-1, |x| x as isize);
         let mut next = if now < 0 { if step > 0 { 0 } else { n - 1 } } else { (now + step).rem_euclid(n) };
+        // PRESETS stops at its ends (left on CUSTOM went round to MAX).
+        if item.var == PRESET {
+            next = if now < 0 { 0 } else { (now + step).clamp(0, n - 1) };
+        }
         // No DLAA on Series S (`S_MODES`): the DLSS line goes past it.
         if item.var == DLSS && listed.get(next as usize).is_some_and(|(v, _)| *v == "dlaa") && self.value(CONSOLE) == "series-s" {
             next = (next + step.signum()).rem_euclid(n);
@@ -1360,7 +1573,33 @@ impl Menu {
         if item.var == FRAMEGEN && !live(item) && !matches!(self.values[i].as_str(), "" | "0") {
             "RESTART REQUIRED TO ENABLE FRAME GENERATION".clone_into(&mut self.note);
         }
+        if item.var == PRESET {
+            self.apply_preset(i);
+            return;
+        }
         self.match_series_s(item.var);
+        // A setting a preset sets, changed by hand: CUSTOM.
+        if preset_sets(item.var)
+            && let Some(p) = ITEMS.iter().position(|it| it.var == PRESET)
+        {
+            self.values[p].clear();
+        }
+    }
+
+    /// The preset picked at row `i` sets its settings; the note says so.
+    fn apply_preset(&mut self, i: usize) {
+        let preset = self.values[i].clone();
+        let name = PRESETS.iter().find(|(v, _)| *v == preset).map_or("CUSTOM", |(_, n)| *n);
+        if preset.is_empty() {
+            "CUSTOM: EACH SETTING AS YOU SET IT".clone_into(&mut self.note);
+            return;
+        }
+        for (var, value) in preset_values(&preset) {
+            if let Some(at) = ITEMS.iter().position(|it| it.var == *var) {
+                (*value).clone_into(&mut self.values[at]);
+            }
+        }
+        self.note = format!("PRESET {name} APPLIED. RESTART TO USE IT");
     }
 
     /// On Series S the scene's size and DLSS's mode are one choice: a change of either
@@ -1442,7 +1681,7 @@ impl Menu {
             .filter(|(k, _)| k.starts_with("VICTORY_"))
             .collect();
         for (i, item) in ITEMS.iter().enumerate() {
-            if self.values[i] == self.started[i] {
+            if self.values[i] == self.started[i] || item.var == PAGE {
                 continue;
             }
             kept.retain(|(k, _)| k != item.var);
@@ -1673,8 +1912,17 @@ impl Menu {
     /// menu without the save lines, and lost them. The save lines stay (and restart, preload).
     fn change_and_save(&mut self, i: usize, step: isize) {
         self.change(i, step);
+        // The page is only where the menu is: nothing to save.
+        if ITEMS[i].var == PAGE {
+            self.note.clear();
+            return;
+        }
+        let preset_note = (ITEMS[i].var == PRESET).then(|| self.note.clone());
         if self.save() && live(&ITEMS[i]) {
             self.note = "SAVED. ON NOW".to_owned();
+        }
+        if let Some(note) = preset_note.filter(|n| !n.is_empty()) {
+            self.note = note;
         }
     }
 
@@ -1862,6 +2110,12 @@ impl Menu {
                         self.note.clear();
                     }
                     None => BINDS_OFF.clone_into(&mut self.note),
+                }
+            } else if ITEMS[hit.row].var == PAGE {
+                // A click on a tab turns to its page.
+                if let Some((value, _)) = tab_at(hit.col) {
+                    (*value).clone_into(&mut self.values[hit.row]);
+                    self.note.clear();
                 }
             } else {
                 self.change_and_save(hit.row, setting_step(hit.row, hit.col));
@@ -2375,6 +2629,12 @@ mod tests {
         assert_eq!((c.w, c.h), size(2));
         assert_eq!(c.at(0, 0)[3], 0.0);
         assert!(c.at(c.w / 2, c.h / 2)[3] > 0.7);
+        // The memory page, PRESETS picked.
+        turn_to(&mut menu, "VICTORY_TEXTURE_QUALITY");
+        menu.at = ITEMS.iter().position(|i| i.var == PRESET).unwrap();
+        let c = paint_menu(&menu.lines_with_streamline(true), 2);
+        c.preview("menu-memory-1080");
+        assert_eq!((c.w, c.h), size(2));
         let history: Vec<f32> = (0..COUNTER_SAMPLES).map(|i| 0.3 + 0.15 * ((i as f32) * 0.4).sin()).collect();
         for (name, fps, per) in [("counter-1080", 27.4, 1), ("counter-fg-1080", 19.3, 2), ("counter-slow-1080", 9.9, 1)] {
             let c = paint_counter(fps, per, &history, 1080);
@@ -2407,10 +2667,64 @@ mod tests {
         }
     }
 
+    /// The first row that is a setting of its own (after PAGE and PRESETS).
+    const FIRST_SETTING: usize = 2;
+
+    /// `menu` turned to the page setting `var` is on.
+    fn turn_to(menu: &mut Menu, var: &str) {
+        let page = ITEMS.iter().position(|i| i.var == PAGE).unwrap();
+        page_of(var).clone_into(&mut menu.values[page]);
+    }
+
+    /// Each page fits the box without scrolling: its settings, PAGE and PRESETS, and the
+    /// actions. Every setting is on a page, and only on one.
+    #[test]
+    fn every_page_fits_the_box() {
+        let mut menu = blank_menu();
+        let page = ITEMS.iter().position(|i| i.var == PAGE).unwrap();
+        let mut seen = vec![false; ITEMS.len()];
+        for (value, name) in PAGES {
+            (*value).clone_into(&mut menu.values[page]);
+            for console in ["series-x", "series-s"] {
+                let at = ITEMS.iter().position(|i| i.var == CONSOLE).unwrap();
+                console.clone_into(&mut menu.values[at]);
+                let rows = menu.rows();
+                assert!(rows.len() <= ROWS, "page {name}: {} rows", rows.len());
+                rows.iter().filter(|&&r| r < ITEMS.len()).for_each(|&r| seen[r] = true);
+            }
+        }
+        assert!(seen.iter().all(|&s| s), "a setting is on no page");
+        assert!(ITEMS.get(FIRST_SETTING).is_some_and(|i| i.var != PAGE && i.var != PRESET));
+    }
+
+    /// PRESETS sets what it says and stops at its ends; a change by hand makes it CUSTOM.
+    #[test]
+    fn presets_set_their_settings_and_do_not_go_round() {
+        let mut menu = blank_menu();
+        let at = |var: &str| ITEMS.iter().position(|i| i.var == var).unwrap();
+        let preset = at(PRESET);
+        menu.change(preset, -1);
+        assert_eq!(menu.values[preset], "", "left on CUSTOM stays on CUSTOM");
+        for _ in 0..PRESETS.len() + 2 {
+            menu.change(preset, 1);
+        }
+        assert_eq!(menu.values[preset], "max", "right on MAX stays on MAX");
+        assert_eq!(menu.values[at(CONSOLE)], "series-x");
+        assert_eq!(menu.values[at(X_RES)], "4k");
+        assert_eq!(menu.values[at("VICTORY_HW_RT")], "1");
+        assert!(menu.note.contains("MAX"));
+        menu.change(preset, -5);
+        assert_eq!(menu.values[preset], "ultraperformance");
+        assert_eq!(menu.values[at("VICTORY_TEXTURE_QUALITY")], "low");
+        assert_eq!(menu.values[at(S_RES)], "540");
+        menu.change(at("VICTORY_TEXTURE_QUALITY"), -1);
+        assert_eq!(menu.values[preset], "", "a change by hand: CUSTOM");
+    }
+
     fn settings_test_menu() -> Menu {
         let started = vec![String::new(); ITEMS.len()];
         let mut values = started.clone();
-        values[0] = "1".to_owned();
+        values[FIRST_SETTING] = "1".to_owned();
         Menu {
             launched: started.clone(), started, values, at: 0, note: String::new(), changed: true, painted: None,
             buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false,
@@ -2437,7 +2751,7 @@ mod tests {
         let mut menu = settings_test_menu();
         assert!(!menu.save_to(&file));
         assert_eq!(menu.note, "COULD NOT SAVE THE SETTINGS FILE");
-        assert_ne!(menu.started[0], menu.values[0]);
+        assert_ne!(menu.started[FIRST_SETTING], menu.values[FIRST_SETTING]);
         assert_eq!(std::fs::read(&file).unwrap(), original);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 
@@ -2446,7 +2760,7 @@ mod tests {
         assert_eq!(menu.started, menu.values);
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(saved.contains("VICTORY_EXTRA_SWITCH=keep\r\n"));
-        assert!(saved.contains(&format!("{}=1\r\n", ITEMS[0].var)));
+        assert!(saved.contains(&format!("{}=1\r\n", ITEMS[FIRST_SETTING].var)));
     }
 
     #[test]
@@ -2510,6 +2824,7 @@ mod tests {
         let row = ITEMS.iter().position(|i| i.var == "VICTORY_SHADOW_LIFT").unwrap();
         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
         let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), scale: 1, last_cursor: None };
+        turn_to(&mut menu, "VICTORY_SHADOW_LIFT");
         assert_eq!(shown_value(&ITEMS[row], ""), "0% (OFF)");
         assert!(live(&ITEMS[row]));
         for percent in 1..=10 {
@@ -3113,36 +3428,38 @@ mod tests {
             Some(BoxHit { row: s_idx, col: 32 })
         );
 
-        // Scrolled view (`first > 0`): line 3 maps to the scrolled first row, not row 0.
+        // A page's rows map line by line from line 3: PAGE first, then PRESETS (pages fit
+        // the box: `every_page_fits_the_box`).
         menu.at = ITEMS.len() + 2;
-        let (start_line, visible_scrolled) = menu.visible_layout();
+        let (start_line, visible) = menu.visible_layout();
         assert_eq!(start_line, 3);
-        assert!(visible_scrolled[0] > 0);
         assert_eq!(
-            hit_test_menu_box(cell_center(w, h, 3, 12), (w, h), start_line, &visible_scrolled),
-            Some(BoxHit { row: visible_scrolled[0], col: 12 })
+            hit_test_menu_box(cell_center(w, h, 3, 12), (w, h), start_line, &visible),
+            Some(BoxHit { row: 0, col: 12 })
         );
+        let last = visible.len() - 1;
         assert_eq!(
-            hit_test_menu_box(cell_center(w, h, 3 + ROWS - 1, 4), (w, h), start_line, &visible_scrolled),
-            Some(BoxHit { row: visible_scrolled[ROWS - 1], col: 4 })
+            hit_test_menu_box(cell_center(w, h, 3 + last, 4), (w, h), start_line, &visible),
+            Some(BoxHit { row: visible[last], col: 4 })
         );
     }
 
     #[test]
     fn hover_updates_selection_only_when_cursor_moves() {
         let mut menu = blank_menu();
+        let (_, visible) = menu.visible_layout();
         let pos_row3 = cell_center(1920, 1080, 3 + 3, 10);
-        // First movement onto row 3 selects it.
+        // First movement onto the fourth line of rows selects its row.
         menu.handle_hover(Some(pos_row3));
-        assert_eq!(menu.at, 3);
+        assert_eq!(menu.at, visible[3]);
         assert!(menu.changed);
 
         // Stationary cursor must NOT override keyboard Up/Down.
         menu.changed = false;
         menu.at = menu.step(1);
-        assert_eq!(menu.at, 4);
+        assert_eq!(menu.at, visible[4]);
         menu.handle_hover(Some(pos_row3));
-        assert_eq!(menu.at, 4);
+        assert_eq!(menu.at, visible[4]);
         assert!(!menu.changed);
 
         // Moving within the same row preserves CONFIRM_PRELOAD; moving to another row clears it.
@@ -3169,19 +3486,22 @@ mod tests {
             let mut menu = blank_menu();
             // `DLSS` values are ["quality", "balanced", "performance", "dlaa", "off"].
             let dlss_idx = ITEMS.iter().position(|i| i.var == DLSS).unwrap();
-            let pos_lt = cell_center(1920, 1080, 3 + dlss_idx, 30);
+            let (_, visible) = menu.visible_layout();
+            let dlss_slot = visible.iter().position(|&r| r == dlss_idx).unwrap();
+            let pos_lt = cell_center(1920, 1080, 3 + dlss_slot, 30);
             let hit_lt = menu.hit_test(pos_lt);
             menu.handle_left_click(hit_lt);
             assert_eq!(menu.at, dlss_idx);
             assert_eq!(menu.values[dlss_idx], "off");
 
-            let pos_gt = cell_center(1920, 1080, 3 + dlss_idx, 35);
+            let pos_gt = cell_center(1920, 1080, 3 + dlss_slot, 35);
             let hit_gt = menu.hit_test(pos_gt);
             menu.handle_left_click(hit_gt);
             assert_eq!(menu.values[dlss_idx], "quality");
 
             // Wide-label setting (`VICTORY_ASYNC_SUBMIT`, `<` at col 40).
             let async_idx = ITEMS.iter().position(|i| i.var == "VICTORY_ASYNC_SUBMIT").unwrap();
+            turn_to(&mut menu, "VICTORY_ASYNC_SUBMIT");
             menu.at = async_idx;
             let (_, visible) = menu.visible_layout();
             let slot = visible.iter().position(|&r| r == async_idx).unwrap();
@@ -3326,13 +3646,14 @@ mod tests {
         crate::SETTINGS_MENU_OPEN.store(false, Ordering::Relaxed);
 
         let mut menu = blank_menu();
+        let rows = menu.rows();
         menu.note = CONFIRM_PRELOAD.to_owned();
         menu.scroll(-2);
-        assert_eq!(menu.at, 2);
+        assert_eq!(menu.at, rows[2]);
         assert!(menu.note.is_empty());
         assert!(menu.changed);
         menu.scroll(1);
-        assert_eq!(menu.at, 1);
+        assert_eq!(menu.at, rows[1]);
 
         menu.picking = true;
         menu.imports = vec!["a.zip".to_owned(), "b.zip".to_owned()];

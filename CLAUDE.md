@@ -81,6 +81,56 @@ Overlay (`host/ui.rs`, new): the frame-rate counter, the F3 panel and the F1 men
 (GDI, nothing in the repository), anti-aliased, see-through and coloured, blended over the swap chain by a
 pipeline of its own. The menu keeps its grid, so mouse clicks land where they did.
 
+Textures and video memory (2026-12-01, our own version of what upstream's `v2026.12.01.01-test` release notes
+describe; its source is not published):
+
+- `resource.rs` `full_in_pc` (`VICTORY_FULL_IN_PC`, on): a texture the card has no room for is made whole, at
+  full detail, in the PC's memory (a custom heap in the L0 pool, `try_host_texture_in_pc`) instead of from its
+  small levels (`make_small`), which showed blurred and sharpened seconds later: the pop-in. `grow_small` moves
+  it to the card when there is room, its slots showing the PC copy until the card copy is uploaded. Limits
+  (`pc_room_with`): no memory pressure, 3 GiB of commit kept free, at most a fifth of RAM (6 GiB at most;
+  `VICTORY_PC_TEXTURE_MB`). Counted out of the card's accounting (`PC_TEXTURES`, `HostTexture::pc_bytes`).
+  Slots that waited (shown neutral or as another texture) near the card's limit now have their texture: the
+  blinking surfaces. Not measured in a run yet.
+- `resource.rs` `Quality` / `quality_base` (`VICTORY_TEXTURE_QUALITY`: full, high, medium, half, low): the
+  largest levels left out of host copies (largest side 2048 / 1024, half, quarter and 512), never under 64 texels
+  a side; one-level textures (loading screens, menu art) stay whole. `want_level` and `grow_small` keep that
+  floor, else a view of level 0 remade the copy at once.
+- VIDEO MEMORY LIMIT is `VICTORY_VRAM_BUDGET_MB` (`host.rs` `vram_budget_cap`), which every budget read of the
+  texture queue already went through; now an F1 row.
+- F1 menu (`host/menu.rs`): pages (a PAGE row drawn as tabs, `tabs` / `tab_at`, never saved), PRESETS
+  (`VICTORY_PRESET`, `preset_values`: console, picture, DLSS, ray tracing, light rows, repainted textures,
+  texture quality; stops at its ends; a change by hand makes it CUSTOM), TEXTURE QUALITY, VIDEO MEMORY LIMIT.
+- `apps/victory/src/play.rs`: safe start (Shift held, or `VICTORY_SAFE_START=1`: `SAFE_START_SKIPS` left out of
+  the settings file for one start) and `offer_settings_cleanup` (asks once to take `OLD_MEMORY_SWITCHES` out of
+  `victory-settings.txt`, the old file kept as `victory-settings.txt.before-v1`).
+- F3 panel: a status pill (STEADY 30 / UNDER 30), a two-minute graph, tiles with graphs for GPU, CPU, VRAM and
+  RAM, a SHADERS card (`pipeline::making` / `made`: compiling with a bar, or READY), textures in PC memory,
+  "RAM + page file left" (was "Commit left"). The F2 box and the start's notice are cards too; the old dot-letter
+  boxes (`Buffers`) are gone.
+- Shader stutter (run 180919): a new pipeline held the frame up to 500 ms (a draw) or 10 s (a pass over the
+  screen; 573 and 524 ms back to back in play). `pipeline/make.rs` `complete_waits`: SHADER WAIT in F1
+  (`VICTORY_SHADER_WAIT`), SMOOTH by default (16 ms a frame, 200 ms once for a screen pass, then left out until
+  made), COMPLETE (`full`) as before. The draws left out show in F3's "dropped" while shaders are made.
+- `procmem::line` walked 86,000 regions (815 to 991 ms) every 5 s on its own thread while the title maps
+  pages; now once a minute (`VICTORY_PROCESS_MEMORY_SECONDS`).
+- Run 184630: the card went past its budget (7.4 GB of 7.0; Windows lowered the budget from 7,219 to 6,679 MB
+  mid-run) as the PC copies came back. `grow_small(most, card_free)`: they come back only under the line less
+  256 MB (`draw.rs` `PC_BACK_MARGIN`), never into the texture pool's free part when the card is short.
+- `shadow.rs` `default_window_card_mb_with`: on 8 GB cards TEXTURE QUALITY below FULL gives the windows the
+  room it saves (`Quality::window_extra_percent`: 4, 8, 12, 16 % of the budget beyond the quarter; 2,670 MB
+  at HALF on a 7,219 MB budget against 1,804).
+- Run 185529 (HALF): the window cap was 2,670 MB, 1,034 MB moved in three minutes (254 MB at FULL in run
+  184630), but 59 were turned away for room with 4.4 GB more asked for: the textures filled the card to their
+  line (82 %) first and the windows had up to 90 %. `resource.rs` `line_for_with`: on small cards the textures'
+  line drops by the same share (`window_extra_percent`; 70 % at HALF on a 7,114 MB budget); textures past it
+  go to the PC's memory whole.
+- Seen in F3 on the test machine: RAM 29 to 31 GB of 31 in use (the game 24 GB), 0.2 to 1.7 GB free; paging
+  is a stutter of its own. Close other programs; XMP/EXPO.
+- Not done: upstream's 0.7 GB less for render targets. The two levers in the tree (`VICTORY_LAZY_TWINS`,
+  `VICTORY_ALIAS_TARGETS`) are off because they left block artifacts; it needs a measured run
+  (`resource::targets_census`).
+
 Diagnostics added to the release log: why windows are not moved (`late_line`), the title's binding changes by
 kind (`binding_changes`), why draws are dropped (`drop_line`), and `crates/victory-shader/tests/dump.rs` to
 translate named shaders out of the pipeline book for `dxc -dumpbin`.
@@ -117,9 +167,10 @@ or less (`-SeriesX` overrides).
    it directly.
 5. **More translator patterns** like the waterfall loop: look at the heaviest shaders' DXIL (`dump.rs`); the
    heaviest seen so far were heavy in the title's own work (selects 10 to 15 %).
-6. **Upstream's texture and video memory rework** (release `v2026.12.01.01-test`) once its source is
-   published: it touches `resource.rs`'s texture queue, which this work changed for 8 GB cards (`line_for`,
-   `window_room_kept`), so merge it by hand and measure the street again.
+6. **Measure the texture work in a run**: how many textures go to the PC's memory in a busy street and what
+   that costs the card (they are read over the bus), whether pop-in and blinking are gone, and TEXTURE QUALITY
+   MEDIUM or HALF on the 8 GB card (it frees card room for the hot windows of plan 2). Then render-target
+   memory (`targets_census`). When upstream publishes its rework, compare and take what is better.
 
 (Done: `native.rs`'s `loose_metadata_reads_version_0x403` is back, built from synthetic bytes, by upstream.)
 

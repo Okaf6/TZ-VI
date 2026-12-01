@@ -30,8 +30,25 @@ profile with the scene at 1280x720 and DLSS Quality to 1080p. Frame generation w
   3.3 fps against 18.5.
 - **A shader cache that survives switching builds.** The cache of another build is set aside and brought
   back, not deleted.
-- **A new overlay.** The frame-rate counter, the F3 panel and the F1 menu are drawn anti-aliased with the
-  system's fonts, see-through and colour-coded.
+- **A new overlay.** The frame-rate counter, the F3 panel, the F2 box and the F1 menu are drawn anti-aliased
+  with the system's fonts, see-through and colour-coded:
+  - **F1** has pages as tabs (PICTURE, LIGHTING, MEMORY, FRAME GEN, DISPLAY, CONTROLS, ADVANCED).
+  - **F3** shows the frame rate and whether it holds 30, with live graphs for the GPU, CPU, VRAM and RAM.
+    It also shows how many shaders are still compiling, or that they are ready, and the textures in PC
+    memory.
+- **No texture pop-in.** When the card is full, a new texture is kept at full detail in PC memory instead of
+  being shown blurry first and sharpened later. It moves to the card once there is room. This also means
+  fewer blinking or missing surfaces near the memory limit.
+- **New F1 settings:**
+  - **TEXTURE QUALITY** (FULL, HIGH, MEDIUM, HALF, LOW): lower uses less video memory. Loading screens and
+    menu art stay sharp.
+  - **VIDEO MEMORY LIMIT.**
+  - **PRESETS**, from ULTRA PERFORMANCE to MAX, which set the picture, DLSS, ray tracing, light and texture
+    quality at once. They don't wrap around.
+- **Safe start:** hold **Shift** while the game starts to ignore the saved resolution, ray tracing, preset,
+  frame generation, texture quality and video memory limit for that one start. The first start also offers,
+  once, to remove old texture and memory switches from the settings file (the old file is kept as
+  `victory-settings.txt.before-v1`).
 - **Diagnostics in the release log.** It now says why draws are dropped, why memory is not moved, and how
   often the title changes bindings.
 - **`scripts/play-rig.ps1`** picks Series S, no frame generation and a 70 % texture line on cards of
@@ -55,12 +72,13 @@ upstream's new look for the F1 menu and F3 panel: this fork keeps its own overla
 - **Docs:** `AGENTS.md`'s rules for issues and pull requests, `CONTRIBUTING.md`, and the `needs-logs`
   workflow.
 
-**Not here yet:** the texture and video memory rework of upstream's `v2026.12.01.01-test` release (no
-texture pop-in, TEXTURE QUALITY, safe start with Shift, less memory for render targets). It is not in
-upstream's published source, only in that release's `victory.exe`, and will be merged when upstream
-publishes it. The same goes for the F1 menu's pages, PRESETS and VIDEO MEMORY LIMIT, which upstream's
+**Written here, not merged:** upstream's `v2026.12.01.01-test` release notes describe a texture and video
+memory rework. Its source isn't published, only that release's `victory.exe`. This fork has its own version
+of each feature it lists, in the list above, except one: upstream's lower render-target memory (about
+0.7 GB on a 12 GB card) still needs a measured run here. The F1 settings of this fork differ in places from
+those upstream's
 [F1 guide](https://github.com/trustno1-coder/VIctory-NVIDIA#the-f1-menu-every-setting-explained)
-describes for its release builds.
+describes.
 
 Everything below this point comes from upstream's README, with links pointed here where they matter. In it,
 "this fork" means VIctory-NVIDIA.

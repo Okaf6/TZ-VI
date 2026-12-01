@@ -678,6 +678,134 @@ fn fidelityfx_dir(here: &Path) -> Option<PathBuf> {
 }
 
 /// The lines `NAME=value` of the menu's file.
+/// What a safe start leaves out of `victory-settings.txt`: the saved picture size, ray
+/// tracing, preset, frame generation, texture quality and video memory limit, the settings
+/// that can stop a start. Held Shift as the game starts asks for one ([`safe_start`]).
+const SAFE_START_SKIPS: &[&str] = &[
+    "VICTORY_MENU_RES",
+    "VICTORY_MENU_S_RES",
+    "VICTORY_BVH_BUILDER",
+    "VICTORY_HW_RT",
+    "VICTORY_PRESET",
+    "VICTORY_MENU_FRAMEGEN",
+    "VICTORY_TEXTURE_QUALITY",
+    "VICTORY_VRAM_BUDGET_MB",
+];
+
+/// Whether this start is a safe one: Shift held as it starts (or `VICTORY_SAFE_START=1`).
+/// Asked once.
+fn safe_start() -> bool {
+    static SAFE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SAFE.get_or_init(|| {
+        if std::env::var_os("VICTORY_SAFE_START").is_some_and(|v| v == "1") {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+            // SAFETY: a plain query of the keyboard's state.
+            (unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) } as u16) & 0x8000 != 0
+        }
+        #[cfg(not(windows))]
+        false
+    })
+}
+
+/// The settings `victory-settings.txt` holds (`text`), less those a safe start leaves out.
+fn menu_settings(text: &str) -> Vec<(String, String)> {
+    let menu = parse_menu(text);
+    if safe_start() { without_safe_start_skips(menu) } else { menu }
+}
+
+fn without_safe_start_skips(menu: Vec<(String, String)>) -> Vec<(String, String)> {
+    menu.into_iter().filter(|(k, _)| !SAFE_START_SKIPS.contains(&k.as_str())).collect()
+}
+
+/// Switches of the texture and memory handling an older build or a hand set in
+/// `victory-settings.txt`; with the handling of 2026-12 (textures whole in the PC's memory
+/// when the card is full, TEXTURE QUALITY, VIDEO MEMORY LIMIT) its defaults do their work,
+/// and an old value holds it back.
+const OLD_MEMORY_SWITCHES: &[&str] = &[
+    "VICTORY_TEXTURE_ROOM_PERCENT",
+    "VICTORY_TEXTURE_BUDGET_MB",
+    "VICTORY_SMALL_WHEN_FULL",
+    "VICTORY_SMALL_COPY_KB",
+    "VICTORY_HELD_LEVELS",
+    "VICTORY_KEEP_SHOWN",
+    "VICTORY_REUPLOAD_WHEN_FULL",
+    "VICTORY_TEXTURE_CATCHUP",
+    "VICTORY_SLOT_EVICT",
+    "VICTORY_CARD_WINDOWS_MB",
+    "VICTORY_CARD_WINDOWS_LATE",
+    "VICTORY_CARD_WINDOWS_IDLE_MS",
+    "VICTORY_POOL_SMALL",
+    "VICTORY_RESIDENT_LATER",
+    "VICTORY_PORT_CONSTANTS",
+];
+
+/// `text` without the lines of [`OLD_MEMORY_SWITCHES`], and those switches.
+fn without_old_switches(text: &str) -> (String, Vec<String>) {
+    let mut found = Vec::new();
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let key = line.split_once('=').map_or("", |(k, _)| k.trim());
+            let old = OLD_MEMORY_SWITCHES.contains(&key);
+            if old && !found.iter().any(|f: &String| f == key) {
+                found.push(key.to_owned());
+            }
+            !old
+        })
+        .collect();
+    let mut kept = kept.join("\r\n");
+    if !kept.is_empty() {
+        kept.push_str("\r\n");
+    }
+    (kept, found)
+}
+
+/// Asks once whether to take the old texture and memory switches out of the settings file
+/// `file` ([`OLD_MEMORY_SWITCHES`]), so that the new defaults apply. The file as it was is
+/// kept beside it as `victory-settings.txt.before-v1`. Resolution, ray tracing, presets and
+/// controls are never touched. Not asked again once answered.
+fn offer_settings_cleanup(file: &Path) {
+    let asked = file.with_file_name("settings-v1-asked");
+    if asked.exists() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(file) else { return };
+    let (kept, found) = without_old_switches(&text);
+    if found.is_empty() {
+        let _ = std::fs::write(&asked, "nothing to take out\r\n");
+        return;
+    }
+    if !std::io::stdin().is_terminal() {
+        return;
+    }
+    println!("Your settings file has switches for the old texture and memory handling:");
+    println!("  {}", found.join(", "));
+    println!("They hold back the new defaults (textures whole from the start, TEXTURE QUALITY, VIDEO");
+    println!("MEMORY LIMIT). Resolution, ray tracing, presets and controls are not touched, and the old");
+    println!("file is kept as victory-settings.txt.before-v1.");
+    print!("Take them out now? (recommended) [Y/n] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if answer.trim().to_ascii_lowercase().starts_with('n') {
+        println!("Kept as they are.");
+    } else {
+        let backup = file.with_file_name("victory-settings.txt.before-v1");
+        match std::fs::copy(file, &backup).and_then(|_| std::fs::write(file, kept)) {
+            Ok(()) => println!("Taken out; the old file is {}.", backup.display()),
+            Err(e) => {
+                println!("Could not change {}: {e}", file.display());
+                return;
+            }
+        }
+    }
+    let _ = std::fs::write(&asked, "asked once\r\n");
+}
+
 fn parse_menu(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|l| l.split_once('='))
@@ -1526,7 +1654,12 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let home = home()?;
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
     let menu_file = home.join("victory-settings.txt");
-    let menu = parse_menu(&std::fs::read_to_string(&menu_file).unwrap_or_default());
+    offer_settings_cleanup(&menu_file);
+    if safe_start() {
+        println!("SAFE START (Shift held): the saved picture size, ray tracing, preset, frame generation,");
+        println!("texture quality and video memory limit are left out this once. Fix the setting in F1.");
+    }
+    let menu = menu_settings(&std::fs::read_to_string(&menu_file).unwrap_or_default());
     let picked = menu.iter().rev().find(|(k, _)| k == "VICTORY_MENU_DLSS").map(|(_, v)| v.as_str());
     let (planned, _) = settings(o, &menu, Some(Path::new(".")));
     let uses_pc_fsr = planned.get("VICTORY_PC_FSR").is_some_and(|v| v == "1");
@@ -1692,7 +1825,7 @@ pub(crate) fn apply_defaults() {
     }
     use clap::Parser;
     let Ok(home) = home() else { return };
-    let menu = parse_menu(&std::fs::read_to_string(home.join("victory-settings.txt")).unwrap_or_default());
+    let menu = menu_settings(&std::fs::read_to_string(home.join("victory-settings.txt")).unwrap_or_default());
     let (s, _) = settings(&Plain::parse_from(["play"]).play, &menu, None);
     // SAFETY: before anything else is set up: no other thread of ours runs yet.
     unsafe {
@@ -1752,6 +1885,25 @@ pub(crate) fn hold_window() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_old_memory_switches_are_taken_out_and_nothing_else() {
+        let text = "VICTORY_MENU_S_RES=720\r\nVICTORY_TEXTURE_ROOM_PERCENT=65\r\nVICTORY_BVH_BUILDER=1\nVICTORY_CARD_WINDOWS_MB=2048\r\nVICTORY_TEXTURE_ROOM_PERCENT=70\r\nVICTORY_MNK=1\r\n";
+        let (kept, found) = without_old_switches(text);
+        assert_eq!(kept, "VICTORY_MENU_S_RES=720\r\nVICTORY_BVH_BUILDER=1\r\nVICTORY_MNK=1\r\n");
+        assert_eq!(found, ["VICTORY_TEXTURE_ROOM_PERCENT", "VICTORY_CARD_WINDOWS_MB"]);
+        assert_eq!(without_old_switches("VICTORY_MNK=1\n"), ("VICTORY_MNK=1\r\n".to_owned(), Vec::new()));
+        assert_eq!(without_old_switches(""), (String::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_safe_start_leaves_out_what_can_stop_a_start() {
+        let menu = parse_menu(
+            "VICTORY_MENU_RES=4k\nVICTORY_HW_RT=1\nVICTORY_PRESET=max\nVICTORY_MENU_FRAMEGEN=4\nVICTORY_TEXTURE_QUALITY=low\nVICTORY_VRAM_BUDGET_MB=4096\nVICTORY_MNK=1\nVICTORY_MENU_DLSS=quality\n",
+        );
+        let kept = without_safe_start_skips(menu);
+        assert_eq!(kept, [("VICTORY_MNK".to_owned(), "1".to_owned()), ("VICTORY_MENU_DLSS".to_owned(), "quality".to_owned())]);
+    }
 
     #[test]
     fn clearing_the_shader_cache_leaves_the_translated_title() {

@@ -69,10 +69,16 @@ Narrower while working: `cargo test -p victory-gpu --lib`, `cargo test -p victor
 `cargo clippy -p victory-gpu --all-targets -- -D warnings`.
 
 On a PC with a graphics card, victory-gpu's tests use the real card, and many of them at once on one device
-can bring the test process down. On an RTX 2080 SUPER,
-`host::card_steps::tests::scoped_uav_barriers_sync_multilevel_uav_writes_on_gpu` ends the process
-(`0xc0000409`) and the card's tests after it report FAILED; run the others by module there
-(`cargo test -p victory-gpu --lib pool::tests`). On CI (no card) they return early.
+can bring the test process down. On an RTX 2080 SUPER two of them fail and break the device for the tests
+after them: `host::card_steps::tests::scoped_uav_barriers_sync_multilevel_uav_writes_on_gpu` ends the
+process (`0xc0000409`), and `host::upq::tests::uploads_preserve_bytes_and_reuse_only_after_drawing` reads
+zeros back. Leave them out there:
+
+```powershell
+cargo test -p victory-gpu --lib --locked -- --skip card_steps --skip host::upq
+```
+
+On CI (no card) they return early.
 
 Never run `cargo fmt` here: the tree is not rustfmt-clean and there is no format gate (`AGENTS.md`).
 

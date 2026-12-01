@@ -803,11 +803,25 @@ fn window_card_most() -> u64 {
 /// of the card a frame, 97 % busy, at 20 fps in the world against hundreds in
 /// the menus. 6 GB cards (about 5.3 GB of budget) stay without, as before.
 fn default_window_card_mb(local_vram_budget: Option<u64>) -> u64 {
+    #[cfg(windows)]
+    let extra = crate::resource::texture_quality().window_extra_percent();
+    #[cfg(not(windows))]
+    let extra = 0;
+    default_window_card_mb_with(local_vram_budget, extra)
+}
+
+/// [`default_window_card_mb`] with `extra` percent of an 8 GB card's budget more for the
+/// windows: what a TEXTURE QUALITY below FULL leaves of the card (`resource::Quality`). The
+/// windows asked for every frame came to about 5.5 GB on such a card, and every one left in
+/// the PC's memory is read over the bus (11.7 µs an indirect execution against 0.6 on the
+/// card, PIX, 2026-11-30); the textures' smaller copies leave the room.
+fn default_window_card_mb_with(local_vram_budget: Option<u64>, extra: u64) -> u64 {
     match local_vram_budget.map(|b| b >> 20) {
         Some(mb) if mb >= 20 * 1024 => 5120,
         Some(mb) if mb > 12 * 1024 => 2560,
-        // 8 GB cards: a quarter, handed to the most asked for ([`small_card`]).
-        Some(mb) if small_budget(mb << 20) => mb / 4,
+        // 8 GB cards: a quarter, handed to the most asked for ([`small_card`]), and what a
+        // lower texture quality leaves.
+        Some(mb) if small_budget(mb << 20) => mb / 4 + mb * extra / 100,
         Some(mb) if mb >= WINDOW_CARD_SMALLEST >> 20 => (mb * 9 / 100).min(1024),
         _ => 0,
     }
@@ -10855,6 +10869,9 @@ mod window_tests {
         // 8 GB cards (an RTX 2080 SUPER's budgets, low and high, and 8 GiB): a quarter.
         assert_eq!(super::default_window_card_mb(Some(6846 << 20)), 1711);
         assert_eq!(super::default_window_card_mb(Some(7219 << 20)), 1804);
+        // A lower texture quality leaves 8 GB cards' windows more of the card; others as they were.
+        assert_eq!(super::default_window_card_mb_with(Some(7219 << 20), 12), 1804 + 866);
+        assert_eq!(super::default_window_card_mb_with(Some(16 * GIB), 12), 2560);
         assert_eq!(super::default_window_card_mb(Some(8 * GIB)), 2048);
         assert_eq!(super::default_window_card_mb(Some(11229 << 20)), 1010);
         assert_eq!(super::default_window_card_mb(Some(12 * GIB)), 1024);

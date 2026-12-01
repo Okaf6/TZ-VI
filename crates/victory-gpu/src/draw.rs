@@ -1230,6 +1230,9 @@ const GROW_PER_PASS: u64 = 64 << 20;
 /// Free bytes of the texture pool kept when copies made small grow there with
 /// the card short of room (`grow_small`).
 const GROW_KEEP_FREE: u64 = 512 << 20;
+/// Room under the line left free when textures made whole in the PC's memory move back to
+/// the card (`crate::resource::grow_small`).
+const PC_BACK_MARGIN: u64 = 256 << 20;
 
 /// Frames after a whole upload of a texture picked by index at which its
 /// memory is looked at again, each counted from the look before.
@@ -4359,13 +4362,18 @@ impl State {
                 // And the textures made small for want of room get their
                 // levels, a part each pass (their copies are made at the
                 // next pass; the queue asks for room every 32 MiB).
-                crate::resource::grow_small(GROW_PER_PASS);
+                // Copies in the PC's memory come back only under the line, with a margin.
+                let card_free = memory.map_or(0, |[budget, used, ..]| {
+                    crate::resource::room_line(budget).saturating_sub(used).saturating_sub(PC_BACK_MARGIN)
+                });
+                crate::resource::grow_small(GROW_PER_PASS, card_free);
             } else if let Some(free) = crate::pool::texture_room().checked_sub(GROW_KEEP_FREE).filter(|&f| f > 0) {
                 // No room on the card, but blocks of the texture pool that
                 // are already the card's stand partly free (run lt6: 1.5 GB
                 // of 4.5 GB, for minutes): copies grown there take no more
                 // of it, and the small ones they replace go back there.
-                crate::resource::grow_small(free.min(GROW_PER_PASS));
+                // (Not those in the PC's memory: the card is short of room.)
+                crate::resource::grow_small(free.min(GROW_PER_PASS), 0);
             }
             // Slots whose texture's memory the runtime mapped, unmapped or
             // wrote since the last pass are due again.
@@ -4744,24 +4752,29 @@ impl State {
                     // levels instead of waiting (`resource::make_small`), so
                     // its slot shows it, blurred, not the neutral texture or
                     // the texture it showed before; it grows when there is
-                    // room (`resource::grow_small`).
+                    // room (`resource::grow_small`). With
+                    // `resource::full_in_pc` (the default) it is made whole
+                    // in the PC's memory instead, at full detail, which takes
+                    // none of the card's room.
+                    let card_room = crate::resource::small_room(memory);
                     let small = !first_upload
                         && if small_made >= SMALL_PER_PASS {
                             crate::resource::SMALL_WHY[7].fetch_add(1, Ordering::Relaxed);
                             false
-                        } else if !crate::resource::small_room(memory) {
+                        } else if !card_room && !crate::resource::full_in_pc() {
                             crate::resource::SMALL_WHY[8].fetch_add(1, Ordering::Relaxed);
                             false
                         } else {
                             match held {
-                                Some(View::Shader(object, _)) => rest(1, || crate::resource::make_small(object as This)),
+                                Some(View::Shader(object, _)) => rest(1, || crate::resource::make_small(object as This, card_room)),
                                 // A texture placed in the title's heap (what
                                 // the title streams in, a face's skin among
                                 // them): its resource, as `placed_texture`
                                 // finds it.
                                 Some(View::Placed(false, resource, desc)) if resource[0] != 1 => rest(1, || {
                                     let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-                                    crate::resource::texture_at(address, &resource).is_some_and(crate::resource::make_small)
+                                    crate::resource::texture_at(address, &resource)
+                                        .is_some_and(|object| crate::resource::make_small(object, card_room))
                                 }),
                                 ref other => {
                                     crate::resource::SMALL_WHY[9].fetch_add(1, Ordering::Relaxed);

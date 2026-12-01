@@ -370,7 +370,7 @@ pub(crate) fn host_room_low() -> bool {
     host_texture_idle_ms().is_some()
 }
 
-fn total_physical() -> u64 {
+pub(crate) fn total_physical() -> u64 {
     static TOTAL: OnceLock<u64> = OnceLock::new();
     *TOTAL.get_or_init(|| memory_status().map_or(0, |s| s.ullTotalPhys))
 }
