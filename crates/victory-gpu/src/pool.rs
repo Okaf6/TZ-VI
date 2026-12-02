@@ -295,6 +295,9 @@ struct Block<B> {
     since: u64,
     /// Bytes of its pieces taken and not free again (resting ones count).
     held: u64,
+    /// Leaving the card ([`block_leaves`]): no piece is cut from it again,
+    /// and it is let go once empty, whatever the spares.
+    leaving: bool,
 }
 
 struct Pool<B> {
@@ -397,6 +400,7 @@ impl<B: Clone> Pool<B> {
         }
         for i in order {
             if let Some(block) = self.blocks[i].as_mut()
+                && !block.leaving
                 && ripe.is(block)
                 && let Some(start) = block.free.take(len, align)
             {
@@ -407,7 +411,7 @@ impl<B: Clone> Pool<B> {
         if found.is_none() && ripe.ahead > 0 {
             // The one that has been there the longest.
             let mut unripe: Vec<(u64, usize)> =
-                self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
+                self.blocks.iter().enumerate().filter_map(|(i, b)| b.as_ref().filter(|b| !b.leaving).map(|b| (b.made, i))).collect();
             unripe.sort_unstable();
             found = unripe.into_iter().find_map(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
         }
@@ -468,7 +472,7 @@ impl<B: Clone> Pool<B> {
                 self.blocks.len() - 1
             }
         };
-        self.blocks[i] = Some(Block { memory, free: Ranges::new(size), size, used_to: 0, made, since: crate::host::now_ms(), held: 0 });
+        self.blocks[i] = Some(Block { memory, free: Ranges::new(size), size, used_to: 0, made, since: crate::host::now_ms(), held: 0, leaving: false });
         self.free_bytes += size;
         i
     }
@@ -503,8 +507,11 @@ impl<B: Clone> Pool<B> {
             let mut spare = 0;
             for block in &mut self.blocks {
                 if let Some(empty) = block.as_ref().filter(|b| b.free.whole(b.size)) {
-                    spare += 1;
-                    if spare > most {
+                    // A block leaving the card is no spare: it goes as soon as it is empty.
+                    if !empty.leaving {
+                        spare += 1;
+                    }
+                    if empty.leaving || spare > most {
                         self.free_bytes -= empty.size;
                         LET_GO[0].fetch_add(1, Ordering::Relaxed);
                         LET_GO[1].fetch_add(empty.size, Ordering::Relaxed);
@@ -515,7 +522,6 @@ impl<B: Clone> Pool<B> {
         }
     }
 
-    #[cfg(any(test, feature = "diagnostics"))]
     fn blocks(&self) -> usize {
         self.blocks.iter().flatten().count()
     }
@@ -724,15 +730,38 @@ static HELD: AtomicU64 = AtomicU64::new(0);
 /// Free bytes available for placement in existing texture blocks.
 /// Returned pieces begin contributing when reclaim makes their ranges reusable.
 pub(crate) fn texture_room() -> u64 {
-    lock(&TEXTURES).free_bytes + lock(&SMALL).free_bytes
+    // (Not the free part of blocks leaving the card: nothing is cut there.)
+    let room = |p: &Pool<_>| {
+        let leaving: u64 = p.blocks.iter().flatten().filter(|b| b.leaving).map(|b| b.free.0.values().sum::<u64>()).sum();
+        p.free_bytes.saturating_sub(leaving)
+    };
+    room(&lock(&TEXTURES)) + room(&lock(&SMALL))
 }
 
 /// The widest free range of the texture blocks now (both pools): a texture no
 /// wider is placed without a new block. Unlike [`texture_room`], pieces that
 /// rest are not in it, nor is free space split into ranges too small to use.
 pub(crate) fn texture_widest_free() -> u64 {
-    let widest = |p: &Pool<_>| p.blocks.iter().flatten().flat_map(|b| b.free.0.values()).copied().max().unwrap_or(0);
+    let widest = |p: &Pool<_>| {
+        p.blocks.iter().flatten().filter(|b| !b.leaving).flat_map(|b| b.free.0.values()).copied().max().unwrap_or(0)
+    };
     widest(&lock(&TEXTURES)).max(widest(&lock(&SMALL)))
+}
+
+/// Blocks of textures now (both pools), for the log.
+pub(crate) fn texture_blocks() -> usize {
+    lock(&TEXTURES).blocks() + lock(&SMALL).blocks()
+}
+
+/// The card's memory the texture blocks take now (both pools, whole blocks: Windows charges a block
+/// whole), and of it the bytes textures hold; for the memory ledger (`budget.rs`).
+pub(crate) fn texture_block_bytes() -> [u64; 2] {
+    [texture_blocks() as u64 * BLOCK, HELD.load(Ordering::Relaxed)]
+}
+
+/// Empty blocks given back to Windows since the start (textures and staging alike).
+pub(crate) fn texture_blocks_let_go() -> u64 {
+    LET_GO[0].load(Ordering::Relaxed)
 }
 
 /// For the memory line: blocks of textures and of staging buffers, in MiB.
@@ -956,6 +985,37 @@ struct Reclaim {
     small: u64,
     /// The pool the piece goes back to.
     to: &'static Mutex<Pool<ID3D12Heap>>,
+    /// The resource this piece belongs to (`ID3D12Resource::as_raw`).
+    texture: usize,
+}
+
+/// Which block a pooled resource lies in, so eviction can finish the
+/// emptiest block instead of leaving a hole in every one. The pool is
+/// 0 textures, 1 small textures, 2 upload buffers, 3 shared buffers.
+static PLACED: Mutex<BTreeMap<usize, (u8, usize)>> = Mutex::new(BTreeMap::new());
+
+fn pool_by_id(id: u8) -> Option<&'static Mutex<Pool<ID3D12Heap>>> {
+    Some(match id {
+        0 => &TEXTURES,
+        1 => &SMALL,
+        2 => &UPLOADS,
+        3 => &SHARED,
+        _ => return None,
+    })
+}
+
+fn id_of_pool(to: &Mutex<Pool<ID3D12Heap>>) -> Option<u8> {
+    if std::ptr::eq(to, &TEXTURES) {
+        Some(0)
+    } else if std::ptr::eq(to, &SMALL) {
+        Some(1)
+    } else if std::ptr::eq(to, &UPLOADS) {
+        Some(2)
+    } else if std::ptr::eq(to, &SHARED) {
+        Some(3)
+    } else {
+        None
+    }
 }
 
 struct Methods([*const (); 3]);
@@ -992,6 +1052,7 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
         let left = (*this.cast::<Reclaim>()).references.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
             let gone = Box::from_raw(this.cast::<Reclaim>());
+            lock(&PLACED).remove(&gone.texture);
             if std::ptr::eq(gone.to, &TEXTURES) || std::ptr::eq(gone.to, &SMALL) {
                 HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
                 counted(gone.piece, gone.small, false);
@@ -1201,7 +1262,15 @@ pub(crate) fn is_pooled(texture: &ID3D12Resource) -> bool {
 /// Makes `texture` (a texture or a buffer) give `piece` back to `to` when
 /// the last reference to it goes.
 fn give_back_to(texture: &ID3D12Resource, piece: Piece, small: u64, to: &'static Mutex<Pool<ID3D12Heap>>) {
-    let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece, small, to }));
+    let raw = texture.as_raw() as usize;
+    let made = Box::into_raw(Box::new(Reclaim {
+        methods: &RECLAIM.0,
+        references: AtomicU32::new(1),
+        piece,
+        small,
+        to,
+        texture: raw,
+    }));
     // SAFETY: a COM object of ours with one reference, which this takes and
     // drops at the end; the texture takes its own.
     unsafe {
@@ -1210,8 +1279,55 @@ fn give_back_to(texture: &ID3D12Resource, piece: Piece, small: u64, to: &'static
             // Never given back: the piece stays taken, nothing is reused
             // under a texture that may be alive.
             std::mem::forget(object);
+        } else if let Some(id) = id_of_pool(to) {
+            lock(&PLACED).insert(raw, (id, piece.block));
         }
     }
+}
+
+/// How full the block `texture` was cut from is: bytes still held, the
+/// block's size, its index, and which pool it is. `None` when the texture
+/// has a heap of its own.
+pub(crate) fn block_load(texture: &ID3D12Resource) -> Option<(u64, u64, u64, u8)> {
+    let raw = texture.as_raw() as usize;
+    let (id, block) = *lock(&PLACED).get(&raw)?;
+    let pool = pool_by_id(id)?;
+    let (held, size) = {
+        let blocks = &lock(pool).blocks;
+        let block = blocks.get(block)?.as_ref()?;
+        (block.held, block.size)
+    };
+    Some((held, size, block as u64, id))
+}
+
+/// Bytes still held in block `block` of pool `id`, as [`block_load`] gives
+/// them; `None` once the block has gone back to Windows.
+pub(crate) fn block_held(id: u8, block: u64) -> Option<u64> {
+    let pool = pool_by_id(id)?;
+    let blocks = &lock(pool).blocks;
+    // (Only while it is the block that left: a block let go leaves its place to a new one.)
+    blocks.get(usize::try_from(block).ok()?)?.as_ref().filter(|b| b.leaving).map(|b| b.held)
+}
+
+/// Block `block` of pool `id` is leaving the card (`resource.rs`
+/// `pack_sparse_blocks`): no piece is cut from it again, and it is let go as
+/// soon as its last piece is free, spares or not.
+///
+/// Run 034543 (2026-12-02, 8 GB card, Series S street): of 7 blocks that left
+/// for the windows, 1 was given back; the others went from 1 to 40 MB held
+/// back to 64 MB, as new texture copies were cut from the room their old
+/// ones had freed. The windows on the card stayed at 1,550 MB.
+pub(crate) fn block_leaves(id: u8, block: u64) {
+    let Some(pool) = pool_by_id(id) else {
+        return;
+    };
+    let mut pool = lock(pool);
+    let Some(Some(b)) = usize::try_from(block).ok().and_then(|i| pool.blocks.get_mut(i)) else {
+        return;
+    };
+    b.leaving = true;
+    let limit = pool.budget.load(Ordering::Relaxed);
+    pool.reclaim(now(), limit, true);
 }
 
 /// A texture of `desc` (no target, depth or unordered access) in a block;
@@ -1686,6 +1802,32 @@ mod tests {
         pool.reclaim(2 * REST, 0, true);
         assert_eq!(pool.blocks(), blocks - 1);
         assert_eq!(pool.fullness().iter().sum::<u64>(), pool.blocks() as u64);
+    }
+
+    /// A block leaving the card ([`block_leaves`]) has no piece cut from it
+    /// again, though it has room, and is let go once empty, even when the
+    /// pool would keep it as a spare.
+    #[test]
+    fn a_leaving_block_takes_no_piece_and_goes_once_empty() {
+        let mut pool: Pool<u32> = Pool::new(SPARE);
+        let made = std::cell::Cell::new(0);
+        let make = || {
+            made.set(made.get() + 1);
+            Some(made.get())
+        };
+        let (a, ..) = pool.take(BLOCK / 4, 65536, 0, make).unwrap();
+        let (b, ..) = pool.take(BLOCK / 4, 65536, 0, make).unwrap();
+        assert_eq!(a.block, b.block);
+        pool.blocks[a.block].as_mut().unwrap().leaving = true;
+        let (c, ..) = pool.take(BLOCK / 4, 65536, 0, make).unwrap();
+        assert_ne!(c.block, a.block, "nothing new in a leaving block");
+        pool.give(a, 0);
+        pool.give(b, 0);
+        let blocks = pool.blocks();
+        // Spares allowed: a block that is not leaving would be kept.
+        pool.reclaim(REST, SPARE, false);
+        assert_eq!(pool.blocks(), blocks - 1);
+        assert!(pool.blocks[a.block].is_none());
     }
 
     #[test]

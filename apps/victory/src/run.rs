@@ -710,6 +710,16 @@ pub fn run(
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size) };
+        // Fewer draws (VICTORY_LOD_SCALE and the two beside it). A site whose
+        // bytes differ is left as the title wrote it.
+        // SAFETY: the image stays mapped, and nothing of it has run yet.
+        #[cfg(windows)]
+        unsafe { victory_loader::detail::apply_asked(image.base(), size) };
+        // The INS trainer: the title's cheat update hooked (VICTORY_TRAINER=0
+        // leaves it as it is).
+        // SAFETY: the image stays mapped, and nothing of it has run yet.
+        #[cfg(windows)]
+        unsafe { victory_hle::trainer::install(image.base(), image.info()) };
     }
     // Descriptor heap hooks (VICTORY_HEAP_HOOKS=1): every store of the title's
     // into its view heap goes through our view of its pages and notes its

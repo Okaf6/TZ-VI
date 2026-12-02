@@ -27,6 +27,8 @@ mod mirror;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 #[cfg(windows)]
+mod budget;
+#[cfg(windows)]
 mod cardmeter;
 #[cfg(windows)]
 pub mod screenshot;
@@ -201,6 +203,8 @@ mod memory;
 #[cfg(windows)]
 mod pairmiss;
 #[cfg(windows)]
+mod scope;
+#[cfg(windows)]
 mod shadow;
 #[cfg(windows)]
 mod tiles;
@@ -212,6 +216,8 @@ pub mod streamline;
 #[cfg(windows)]
 pub mod upscale_fallback;
 mod switch;
+#[cfg(windows)]
+pub mod trainer;
 mod hot;
 // Also in builds with the `ab` feature alone (A/B in a release build).
 #[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]

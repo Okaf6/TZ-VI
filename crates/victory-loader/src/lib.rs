@@ -29,9 +29,12 @@ mod console_insn;
 mod crash;
 #[cfg(windows)]
 pub mod descriptor_sites;
+pub mod detail;
 #[cfg(windows)]
 pub mod heap_sites;
 pub mod frame_rate;
+pub mod game_actions;
+pub mod natives;
 pub mod prepare;
 #[cfg(any(windows, test))]
 pub(crate) mod publish;

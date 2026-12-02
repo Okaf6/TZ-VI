@@ -10,6 +10,7 @@ mod play;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
+mod scope;
 mod shader;
 mod translate;
 #[cfg(windows)]
@@ -352,6 +353,30 @@ enum Command {
         #[arg(long)]
         exports: bool,
     },
+    /// Testing: show a running game's live feed beside it (memory, time or
+    /// all), and turn measurements on or off without a restart
+    /// (`--set pipelines=1`). Reads and writes only
+    /// `%LOCALAPPDATA%\victory\scope`.
+    Scope {
+        /// memory, time or all.
+        #[arg(default_value = "memory")]
+        view: String,
+        /// Show only the kinds whose heading has one of these words.
+        #[arg(long)]
+        find: Vec<String>,
+        /// The game's process id (default: the newest feed).
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Set one of the game's switches, e.g. pipelines=1, and stop.
+        #[arg(long)]
+        set: Option<String>,
+        /// Copy the feed as it is now beside it, and stop.
+        #[arg(long)]
+        save: bool,
+        /// Print once and stop.
+        #[arg(long)]
+        once: bool,
+    },
     /// Aggregate the imports of every PE image under the given paths and
     /// show which ones our runtime covers. Defaults to the configured
     /// game and test-title directories.
@@ -673,6 +698,7 @@ fn main() -> Result<()> {
             missing,
         } => census::run(paths, strict, missing),
         Command::LibExports { lib, list } => inspect::lib_exports(&lib, list),
+        Command::Scope { view, find, pid, set, save, once } => scope::run(&view, find, pid, set, save, once),
         Command::ShaderInfo {
             paths,
             verbose,

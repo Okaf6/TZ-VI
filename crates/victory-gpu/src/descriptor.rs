@@ -870,8 +870,14 @@ static SYNC_SHORT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 /// Whether [`sync_heaps`] reads a changed page's records where they are, each
 /// once, and compares each with the one last seen as it reads it, 32 bytes at
-/// a time (`VICTORY_SYNC_IN_PLACE=1`; off by default: into a copy of the page
+/// a time (on by default; `VICTORY_SYNC_IN_PLACE=0`: into a copy of the page
 /// first, through the kernel, then compared, as before).
+///
+/// On by default since 2026-12-01: on an RTX 2080 SUPER in a busy street
+/// (diagnostics runs 194241 and 200421) the round took 10 to 17 ms a frame on
+/// its thread, 420 to 640 changed pages and 474,000 to 548,000 records, 4.6 ms
+/// of it reading and comparing, and the submitting thread waited up to 5.6 ms
+/// for it; a kernel copy of each page before the compare is a second pass.
 ///
 /// Ported from Belobug/VIctory-Belobug-AMD 15ab94e (measured there: the copy
 /// and the compare were each a pass over all of the page, 7.4 and 5.3 ms a
@@ -887,7 +893,7 @@ fn sync_in_place() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SYNC_IN_PLACE").is_some_and(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SYNC_IN_PLACE").is_none_or(|v| v != "0"))
 }
 
 /// Of those mirrored, since the last frame line: no view, a view of an object,
@@ -2160,12 +2166,15 @@ pub(crate) struct EvictionSlot {
 /// other slots are all a draw's to make again: their slots picked by index
 /// come with the others, flagged as indexed, and are queued again
 /// once a shader reads them (`crate::sampled::evicted`).
+/// A texture picked by index goes only if no shader marked it since
+/// `indexed_cutoff` either (`crate::sampled::evict_mode`; `u64::MAX`: none goes).
 #[cfg(windows)]
 #[allow(clippy::type_complexity)]
 pub(crate) fn evictable_slots(
     raws: &std::collections::HashMap<usize, usize>,
     frame: u64,
     cutoff: u64,
+    indexed_cutoff: u64,
 ) -> (std::collections::HashMap<usize, Vec<EvictionSlot>>, u64, u64, Vec<usize>) {
     let set: std::collections::HashSet<usize> = raws.keys().copied().collect();
     let mut by_texture: std::collections::HashMap<usize, Vec<EvictionSlot>> = std::collections::HashMap::new();
@@ -2174,6 +2183,8 @@ pub(crate) fn evictable_slots(
     let mut other = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     let mut sampled = std::collections::HashSet::new();
+    // Marked since `indexed_cutoff` through any of their slots: not to be let go by an index.
+    let mut sampled_long = std::collections::HashSet::new();
     {
         // (The heaps stay while the lock is held: `mirror`.)
         let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
@@ -2188,6 +2199,9 @@ pub(crate) fn evictable_slots(
                 }
                 if crate::sampled::sampled_since(index, cutoff).unwrap_or(true) {
                     sampled.insert(raw);
+                }
+                if crate::sampled::sampled_since(index, indexed_cutoff).unwrap_or(true) {
+                    sampled_long.insert(raw);
                 }
                 if ok || indexed {
                     by_texture.entry(raw).or_default().push(EvictionSlot { heap: at, heap_id: host.id(), index, indexed, key });
@@ -2209,7 +2223,7 @@ pub(crate) fn evictable_slots(
         .collect();
     let trusted = crate::sampled::evict_on();
     by_texture.retain(|raw, _| {
-        !seen.contains(raw) && (!blocked.contains(raw) || trusted && !other.contains(raw) && !sampled.contains(raw))
+        !seen.contains(raw) && (!blocked.contains(raw) || trusted && !other.contains(raw) && !sampled.contains(raw) && !sampled_long.contains(raw))
     });
     (
         by_texture.into_iter().filter_map(|(raw, slots)| Some((*raws.get(&raw)?, slots))).collect(),
@@ -2224,10 +2238,10 @@ pub(crate) fn evictable_slots(
 /// [`evictable_slots`] a while ago to show host texture `raw`, still does
 /// and may still be put back to waiting
 /// ([`host::HostHeap::slot_still_evictable`]); with a slot picked by index
-/// among them, also that no shader marked any of them since `cutoff`
+/// among them, also that no shader marked any of them since `indexed_cutoff`
 /// (`crate::sampled`), as [`evictable_slots`] asked. A heap gone since: no.
 #[cfg(windows)]
-pub(crate) fn slots_still_evictable(raw: usize, slots: &[EvictionSlot], frame: u64, cutoff: u64) -> bool {
+pub(crate) fn slots_still_evictable(raw: usize, slots: &[EvictionSlot], frame: u64, cutoff: u64, indexed_cutoff: u64) -> bool {
     let indexed = slots.iter().any(|slot| slot.indexed);
     if indexed && !crate::sampled::evict_on() {
         return false;
@@ -2239,7 +2253,7 @@ pub(crate) fn slots_still_evictable(raw: usize, slots: &[EvictionSlot], frame: u
         if !heaps.iter().any(|&(_, _, h)| h == at) {
             return false;
         }
-        if indexed && crate::sampled::sampled_since(slot.index, cutoff).unwrap_or(true) {
+        if indexed && crate::sampled::sampled_since(slot.index, indexed_cutoff).unwrap_or(true) {
             return false;
         }
         // SAFETY: a registered heap, live while the lock is held.

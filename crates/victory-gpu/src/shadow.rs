@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::Graphics::Direct3D12::{ID3D12Heap, ID3D12Resource};
 
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
@@ -295,6 +295,9 @@ struct Card {
     /// Whether this is [`by_address`]'s copy of an arena, and where its card side lies: the bytes
     /// of those on the card are [`ARENA_CARD_BYTES`], not the windows' [`WINDOW_CARD_BYTES`].
     arena: Arena,
+    /// The window shares this heap with its neighbours ([`WindowSpan`]). The heap's bytes, not
+    /// [`Card::size`], are what [`WINDOW_CARD_BYTES`] counts.
+    span: Option<Arc<WindowSpan>>,
 }
 
 /// What a [`Card`] is of the ray-tracing arenas of title memory by address.
@@ -370,6 +373,12 @@ pub(crate) fn cards() -> bool {
 /// - `>= 20 GiB` (24–32+ GB cards): `(1, (budget_mb / 4).min(8192))` MiB,
 ///   capping at 25% of local budget (at most 8 GiB) so the copies
 ///   still leave headroom for textures and render targets.
+///
+/// Not lowered at a 4K output on 8 GB cards: 9 % there (run 235455, 2026-12-02,
+/// RTX 2080 SUPER, Series X 3840x2160, cap 649 MB against 1,299) took the card
+/// from 7,557 to 7,256 MB but the PC memory the card reads from 6,199 to 6,751,
+/// and the card's time from 111 to 188-241 ms a frame: the copies read over the
+/// bus cost far more than the card's paging they spared.
 fn default_card_limits_mb(local_vram_budget: Option<u64>) -> (u64, u64) {
     let Some(budget_bytes) = local_vram_budget else {
         return (16, 512);
@@ -906,6 +915,9 @@ fn window_fits(memory: Option<[u64; 4]>, budget: u64, used: u64, size: u64) -> b
 /// RTX 2080 SUPER with `VICTORY_TEXTURE_ROOM_PERCENT=65` and 2,048 MB for windows (2026-12-01), 995 MB
 /// of copies were on the card with 2.4 GB of it free, and the draws that read a window over the bus
 /// took 11.7 µs each against 0.6 µs (PIX: 4,080 of 6,231 indirect executions, 47.6 of 49 ms).
+/// 90 % stopped the windows while textures had already passed it (run 005719: 6,536 of 7,161 MB,
+/// 504 MB of windows turned away, the street 15 to 18 fps at 5,000 to 7,000 draws and 34 fps looking
+/// down at 952 draws). 97 % is the same line the buffer copies keep, still under the budget.
 fn window_fits_with(budget: u64, used: u64, size: u64, line: u64, texture_line: u64, kept: u64) -> bool {
     let with = used.saturating_add(size);
     (with <= line && with <= texture_line)
@@ -915,7 +927,7 @@ fn window_fits_with(budget: u64, used: u64, size: u64, line: u64, texture_line: 
 
 /// The share of the card's budget, in percent, windows go to the card under whatever the texture
 /// line says ([`window_fits_with`]).
-const WINDOW_CEILING: u64 = 90;
+const WINDOW_CEILING: u64 = 97;
 
 /// Whether a window of `size` bytes is to have a device-local side, before one is allocated
 /// ([`window_room_for`]): exactly the checks it makes, without allocating. `Err` is why not.
@@ -941,6 +953,11 @@ fn window_admission(size: u64) -> Result<(), crate::residency::Fallback> {
         return Err(Fallback::Cap);
     }
     Ok(())
+}
+
+/// Bytes alive of copies' card sides and of their "before" twins, for the memory ledger (`budget.rs`).
+pub(crate) fn card_copy_bytes() -> [u64; 2] {
+    [CARD_BYTES[0].load(Ordering::Relaxed), CARD_BYTES[1].load(Ordering::Relaxed)]
 }
 
 /// Bytes alive of windows' card sides ([`window_card_most`]).
@@ -1148,6 +1165,198 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
     buffer
 }
 
+/// The most title memory one shared card-window heap covers. Two neighbouring
+/// windows are 4 MiB apart and each runs 2 MiB into the next, so a chain of
+/// them is far smaller than this.
+const SPAN_MOST: u64 = 32 << 20;
+const SPAN_ALIGN: u64 = 64 << 10;
+
+/// Heaps of card windows, and the bytes they hold (each byte once).
+static SPAN_HEAPS: AtomicU64 = AtomicU64::new(0);
+static SPAN_BYTES: AtomicU64 = AtomicU64::new(0);
+static SPAN_JOINS: AtomicU64 = AtomicU64::new(0);
+static SPANS: Mutex<Vec<std::sync::Weak<WindowSpan>>> = Mutex::new(Vec::new());
+
+/// One device-local heap several card windows are placed in, at the offset of
+/// their title address. Run 16588: 2,268 MB of windows on the card lay over
+/// 1,788 MB of title memory, 480 MB of them stored twice, because a window is
+/// its 4 MiB cell and 2 MiB of the next. Placed here, that overlap is one copy.
+struct WindowSpan {
+    heap: ID3D12Heap,
+    start: u64,
+    len: u64,
+}
+
+impl Drop for WindowSpan {
+    fn drop(&mut self) {
+        WINDOW_CARD_BYTES.fetch_sub(self.len, Ordering::Relaxed);
+        SPAN_HEAPS.fetch_sub(1, Ordering::Relaxed);
+        SPAN_BYTES.fetch_sub(self.len, Ordering::Relaxed);
+    }
+}
+
+/// The title range `[start, start + len)` is placed over, given the other
+/// windows `others` (start, bytes) that are not on the card yet. The result
+/// contains the window, is 64 KiB aligned, and stays within `most` unless the
+/// window itself is larger.
+fn span_cover(start: u64, len: u64, others: &[(u64, u64)], most: u64) -> (u64, u64) {
+    let align = |n: u64| n & !(SPAN_ALIGN - 1);
+    let up = |n: u64| n.next_multiple_of(SPAN_ALIGN);
+    let mut s = align(start);
+    let mut e = up(start + len);
+    loop {
+        let mut grew = false;
+        for &(os, ol) in others {
+            let oe = os + ol;
+            if oe <= s || os >= e {
+                continue;
+            }
+            let ns = align(s.min(os));
+            let ne = up(e.max(oe));
+            if ne - ns > most.max(e - s) {
+                continue;
+            }
+            if ns != s || ne != e {
+                s = ns;
+                e = ne;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    (s, e - s)
+}
+
+/// Windows still in the PC's memory that overlap `[start, start + len)`.
+fn neighbours_waiting(start: u64, len: u64) -> Vec<(u64, u64)> {
+    let end = start + len;
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+    loose
+        .iter()
+        .filter_map(|(key, shadow)| {
+            let (s, n) = *key;
+            ((s, n) != (start, len) && shadow.card.is_none() && s < end && start < s + n).then_some((s, n))
+        })
+        .collect()
+}
+
+fn remember_span(span: &Arc<WindowSpan>) {
+    let mut spans = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+    if spans.len() >= 64 {
+        spans.retain(|weak| weak.strong_count() > 0);
+    }
+    spans.push(Arc::downgrade(span));
+}
+
+fn place_buffer(heap: &ID3D12Heap, offset: u64, len: u64) -> Option<ID3D12Resource> {
+    if !offset.is_multiple_of(SPAN_ALIGN) {
+        return None;
+    }
+    host()?.place_uav(heap, offset, len)
+}
+
+/// A card window placed into a heap that already covers it. No new bytes.
+fn place_in_span(start: u64, len: u64) -> Option<(ID3D12Resource, Arc<WindowSpan>)> {
+    let spans = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+    for weak in spans.iter() {
+        let Some(span) = weak.upgrade() else { continue };
+        if start < span.start || start + len > span.start + span.len {
+            continue;
+        }
+        let Some(buffer) = place_buffer(&span.heap, start - span.start, len) else { continue };
+        SPAN_JOINS.fetch_add(1, Ordering::Relaxed);
+        tracing::info!(
+            start = format_args!("{start:#x}"),
+            len,
+            heap = format_args!("{:#x}+{:#x}", span.start, span.len),
+            "card window placed in a heap it shares"
+        );
+        return Some((buffer, span));
+    }
+    None
+}
+
+/// A new heap covering `[cover, cover + bytes)`, with this window placed in it.
+fn make_span(cover: u64, bytes: u64, start: u64, len: u64) -> Option<(ID3D12Resource, Arc<WindowSpan>)> {
+    let host = host()?;
+    let memory = host.video_memory();
+    if let Some([budget, used, ..]) = memory
+        && !window_fits(memory, budget, used, bytes)
+    {
+        return None;
+    }
+    let most = window_card_most();
+    if WINDOW_CARD_BYTES.fetch_add(bytes, Ordering::Relaxed) + bytes > most {
+        WINDOW_CARD_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+        return None;
+    }
+    let Some(heap) = host.span_heap(bytes) else {
+        WINDOW_CARD_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+        return None;
+    };
+    SPAN_HEAPS.fetch_add(1, Ordering::Relaxed);
+    SPAN_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    let span = Arc::new(WindowSpan { heap, start: cover, len: bytes });
+    let buffer = place_buffer(&span.heap, start - cover, len)?;
+    crate::residency::placed(&buffer, bytes);
+    remember_span(&span);
+    tracing::info!(
+        start = format_args!("{start:#x}"),
+        len,
+        heap = bytes,
+        "card windows share a heap"
+    );
+    Some((buffer, span))
+}
+
+/// The card buffer for the window `[start, start + len)`. A neighbour still in
+/// the PC's memory widens the heap so that neighbour is placed into it later
+/// and the overlap is stored once. A window with no neighbour is its own buffer,
+/// as before.
+fn window_on_card(start: u64, len: u64) -> Option<(ID3D12Resource, Option<Arc<WindowSpan>>)> {
+    if !start.is_multiple_of(SPAN_ALIGN) || !len.is_multiple_of(SPAN_ALIGN) || len == 0 {
+        return window_room_for(len).map(|buffer| (buffer, None));
+    }
+    if let Some((buffer, span)) = place_in_span(start, len) {
+        return Some((buffer, Some(span)));
+    }
+    let others = neighbours_waiting(start, len);
+    let (cover, bytes) = span_cover(start, len, &others, SPAN_MOST);
+    if bytes > len
+        && let Some((buffer, span)) = make_span(cover, bytes, start, len)
+    {
+        return Some((buffer, Some(span)));
+    }
+    window_room_for(len).map(|buffer| (buffer, None))
+}
+
+#[cfg(test)]
+mod span_cover_tests {
+    use super::span_cover;
+
+    #[test]
+    fn a_window_alone_keeps_its_own_bytes() {
+        let (start, len) = span_cover(0x10_0000, 6 << 20, &[], 32 << 20);
+        assert_eq!((start, len), (0x10_0000, 6 << 20));
+    }
+
+    #[test]
+    fn an_overlapping_neighbour_is_one_heap() {
+        // Cells of 4 MiB, each window 6 MiB: the next begins 4 MiB on and they share 2 MiB.
+        let (start, len) = span_cover(0, 6 << 20, &[(4 << 20, 6 << 20)], 32 << 20);
+        assert_eq!(start, 0);
+        assert_eq!(len, 10 << 20);
+    }
+
+    #[test]
+    fn a_neighbour_past_the_limit_is_left_out() {
+        let (start, len) = span_cover(0, 6 << 20, &[(4 << 20, 30 << 20)], 32 << 20);
+        assert_eq!((start, len), (0, 6 << 20));
+    }
+}
+
 pub(crate) type DirtyRanges = Arc<Vec<(usize, usize)>>;
 
 /// Windows get their side in the card's own memory ([`window_room_for`])
@@ -1183,9 +1392,20 @@ fn small_budget(budget: u64) -> bool {
     (WINDOW_CARD_SMALLEST..=8 << 30).contains(&budget)
 }
 
-/// Most windows [`card_late_windows`] moves at one submission: each is a
+/// Most windows [`card_late_windows`] moves at one sweep: each is a
 /// buffer made on the card, and its window copied again and sent up whole.
-const LATE_AT_ONCE: usize = 8;
+/// The sweep is once a second. 8 a second left 4 GB of the windows draws
+/// read in the PC's memory after the card had room again (run 020157, 1,268
+/// MB on the card of 2,670). 32 a second, with one texture block, reached
+/// 1,596 MB and then the card was full again (run 022717).
+const LATE_AT_ONCE: usize = 64;
+
+/// Bytes of the window cap still not on the card. 0 when windows are not
+/// given card room, or the cap is full.
+pub(crate) fn window_card_left() -> u64 {
+    let most = window_card_most();
+    most.saturating_sub(WINDOW_CARD_BYTES.load(Ordering::Relaxed))
+}
 
 /// Gives the windows due ([`card_late`]) their side on the card. The window
 /// becomes a new copy whose CPU's side is the old copy's buffer, with the
@@ -1206,6 +1426,11 @@ static LATE_MOVED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// nothing of windows: on an RTX 2080 SUPER (2026-12-01) the card copies
 /// stayed at 988 MB with `VICTORY_CARD_WINDOWS_LATE=1` and 2.4 GB of the card
 /// free, and no line told which test kept them all off.
+/// Bytes of windows on the card now, for the card meter's line.
+pub(crate) fn window_card_bytes() -> u64 {
+    WINDOW_CARD_BYTES.load(Ordering::Relaxed)
+}
+
 fn late_line(why: &[u64; 5], bytes: &[u64; 5]) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = crate::host::now_ms();
@@ -1286,7 +1511,7 @@ fn card_late_windows() {
     due.truncate(LATE_AT_ONCE);
     let mut made = Vec::new();
     for (key, old) in due {
-        let Some(on_card) = window_room_for(old.len) else {
+        let Some((on_card, span)) = window_on_card(old.start, old.len) else {
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::CardLateRefused, 1);
             LATE_MOVED[2].fetch_add(1, Ordering::Relaxed);
@@ -1311,6 +1536,7 @@ fn card_late_windows() {
             me: std::sync::OnceLock::new(),
             size: len,
             arena: Arena::No,
+            span,
         });
         for (to, from) in [
             (&shadow.used, &old.used),
@@ -2900,6 +3126,7 @@ fn run_scoped_helper(workers: &Workers, work: ScopedWork, len: usize, grain: usi
         let hi = (lo + grain).min(len);
         // SAFETY: counted in `scoped_running`, so `wide_each_scoped` has not returned.
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*work.0)(lo, hi) }));
+        publish_refresh_reads();
         if ran.is_err() {
             panicked = true;
             break;
@@ -3153,6 +3380,13 @@ pub(crate) fn nothing_new_all<'a>(spans: impl Iterator<Item = (&'a Shadow, usize
 /// of `grain`, running on the persistent `victory-wide` helpers and this thread.
 /// Shares `workers.queue` directly (1 lock on entry, 0 locks on exit for
 /// non-last helpers, 0 heap allocations). Falls back inline if nested.
+/// Hands this thread's refresh reads to the frame's account. A release
+/// build keeps no account.
+fn publish_refresh_reads() {
+    #[cfg(feature = "diagnostics")]
+    crate::copystat::publish_refresh_reads();
+}
+
 pub(crate) fn wide_each_scoped(len: usize, grain: usize, f: &(dyn Fn(usize, usize) + Sync)) {
     let grain = grain.max(1);
     if len == 0 {
@@ -3160,6 +3394,7 @@ pub(crate) fn wide_each_scoped(len: usize, grain: usize, f: &(dyn Fn(usize, usiz
     }
     if len <= grain || wide_threads() == 0 {
         f(0, len);
+        publish_refresh_reads();
         return;
     }
     let workers = workers();
@@ -3192,6 +3427,7 @@ pub(crate) fn wide_each_scoped(len: usize, grain: usize, f: &(dyn Fn(usize, usiz
         while lo < len {
             let hi = (lo + grain).min(len);
             f(lo, hi);
+            publish_refresh_reads();
             lo = hi;
         }
         return;
@@ -3211,6 +3447,7 @@ pub(crate) fn wide_each_scoped(len: usize, grain: usize, f: &(dyn Fn(usize, usiz
             let chunk_idx = chunks - prev as usize;
             let lo = chunk_idx * grain;
             f(lo, (lo + grain).min(len));
+            publish_refresh_reads();
         }
     }));
     workers.scoped_rem.store(0, Ordering::Release);
@@ -5367,9 +5604,10 @@ impl Drop for Shadow {
                 ARENA_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
             } else if card.arena == Arena::Spilled {
                 ARENA_SPILLED_BYTES.fetch_sub(card.size, Ordering::Relaxed);
-            } else if window && self.fallback.0 == 0 {
+            } else if window && self.fallback.0 == 0 && card.span.is_none() {
                 // Only a device-local side is charged to the windows' budget: a window whose
-                // second side is system memory is in the placement ledger instead.
+                // second side is system memory is in the placement ledger instead. A window in a
+                // shared heap is charged on the heap ([`WindowSpan`]).
                 WINDOW_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
             } else {
                 CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
@@ -6021,6 +6259,11 @@ impl Shadow {
     pub(crate) fn buffer_gpu(&self) -> u64 {
         debug_assert!(self.place.is_none(), "buffer_gpu on an in-place copy");
         self.gpu
+    }
+
+    /// The card buffer is placed in a heap another window also uses ([`WindowSpan`]).
+    pub(crate) fn shares_span(&self) -> bool {
+        self.card.as_ref().is_some_and(|card| card.span.is_some())
     }
 
     /// The title memory the copy is of: its start and length.
@@ -7208,6 +7451,10 @@ impl Shadow {
         let n = self.update_ranges(address, len);
         #[cfg(feature = "diagnostics")]
         crate::facewatch::looked(self.face_side(), address as u64, len as u64, self.data.cast_const());
+        // A worker that only ran `take` published its own reads when its
+        // chunk ended. This thread's reads (a serial refresh, or the part
+        // of a long one it kept) go out here, before the frame is presented.
+        publish_refresh_reads();
         n
     }
 
@@ -7426,11 +7673,19 @@ impl Shadow {
         }
         let span_from = gaps[0].0;
         let span_to = gaps[gaps.len() - 1].1;
+        #[cfg(feature = "diagnostics")]
+        let asked = std::time::Instant::now();
         let Some((now, written)) = crate::watch::writes(span_from, span_to, true) else {
             return gaps.iter().map(|&(a, b)| self.update_free(a, b)).sum();
         };
+        #[cfg(feature = "diagnostics")]
+        let asked = asked.elapsed();
         let guarded = crate::watch::guarded(span_from, span_to) || self.watched.load(Ordering::Relaxed) == GUARDED;
         self.watched.store(if guarded { GUARDED } else { 1 }, Ordering::Relaxed);
+        #[cfg(feature = "diagnostics")]
+        let (copying, pages) = (std::time::Instant::now(), written.len() as u64);
+        #[cfg(feature = "diagnostics")]
+        let big = span_to - span_from >= BIG_REFRESH;
         let mut total_copied = 0;
         for &(g_from, g_to) in gaps {
             let (first, last) = (g_from / PAGE, g_to.div_ceil(PAGE));
@@ -7446,6 +7701,13 @@ impl Shadow {
                 add(C::Unchanged, (g_to - g_from).saturating_sub(copied) as u64);
             }
         }
+        #[cfg(feature = "diagnostics")]
+        if big {
+            let n = [1, asked.as_nanos() as u64, copying.elapsed().as_nanos() as u64, pages, total_copied as u64, u64::from(guarded)];
+            for (count, n) in BIG_REFRESHES.iter().zip(n) {
+                count.fetch_add(n, Ordering::Relaxed);
+            }
+        }
         total_copied
     }
 
@@ -7454,13 +7716,33 @@ impl Shadow {
     fn update_free(&self, from: usize, to: usize) -> usize {
         let prev = self.watched.load(Ordering::Relaxed);
         if prev != NOT_WATCHED {
+            #[cfg(feature = "diagnostics")]
+            let asked = std::time::Instant::now();
             if let Some((now, written)) = crate::watch::writes(from, to, true) {
+                #[cfg(feature = "diagnostics")]
+                let asked = asked.elapsed();
                 // (A range whose blocks rest after a write has no guard now.)
                 let next = if prev == GUARDED || crate::watch::guarded(from, to) { GUARDED } else { 1 };
                 if next != prev {
                     self.watched.store(next, Ordering::Relaxed);
                 }
+                #[cfg(feature = "diagnostics")]
+                let copying = std::time::Instant::now();
                 let copied = self.copy_stale(from, to, now, &written);
+                #[cfg(feature = "diagnostics")]
+                if to - from >= BIG_REFRESH {
+                    let n = [
+                        1,
+                        asked.as_nanos() as u64,
+                        copying.elapsed().as_nanos() as u64,
+                        written.len() as u64,
+                        copied as u64,
+                        u64::from(next == GUARDED),
+                    ];
+                    for (count, n) in BIG_REFRESHES.iter().zip(n) {
+                        count.fetch_add(n, Ordering::Relaxed);
+                    }
+                }
                 self.refresh_check(from, to);
                 #[cfg(feature = "diagnostics")]
                 {
@@ -7484,6 +7766,27 @@ impl Shadow {
         to - from
     }
 
+}
+
+/// Diagnostics: the refreshes of spans this long or longer are counted apart
+/// ([`BIG_REFRESHES`]): the title's 174 MB heap at `0xb10000` was refreshed
+/// about 14 times a frame, 3.5 to 4.5 ms of the 8 to 11 ms copying on the
+/// threads (runs 212905 and 215425, 2026-12-01), and which part of that is the
+/// asking and the guards and which the copy was not known.
+#[cfg(feature = "diagnostics")]
+const BIG_REFRESH: usize = 64 << 20;
+
+/// Since the last frame line, refreshes of spans of [`BIG_REFRESH`] or more
+/// that asked the write watch or the guards: how many, nanoseconds in
+/// `watch::writes` (asking, and guarding again), nanoseconds copying, pages
+/// it said written, bytes copied, and how many of them were guarded spans.
+#[cfg(feature = "diagnostics")]
+static BIG_REFRESHES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// [`BIG_REFRESHES`], taken.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn big_refreshes() -> [u64; 6] {
+    std::array::from_fn(|i| BIG_REFRESHES[i].swap(0, Ordering::Relaxed))
 }
 
 /// Diagnostics: what Windows says of memory a copy found not write-watched
@@ -7779,6 +8082,8 @@ impl Shadow {
                     self.copy(from, to);
                     continue;
                 }
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::note_refresh_read(from, to, self.window);
                 title.resize(to - from, 0);
                 // (Pages that are not there read as zeros.)
                 crate::host::copy_mapped(title.as_mut_ptr(), from as *const u8, to - from, false);
@@ -7836,6 +8141,8 @@ impl Shadow {
         let upcheck = crate::host::upcheck::on();
         let (mut send_total, mut send_unchanged, mut send_bytes, mut send_runs) = (0u64, 0u64, 0u64, 0u64);
         let mut all_runs: Vec<(usize, usize)> = Vec::new();
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::note_refresh_read(from, to, self.window);
         TITLE.with_borrow_mut(|title| {
             title.resize(PAGE, 0);
             let mut at = from;
@@ -7900,6 +8207,11 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
+        // Counted with the reads of this presented frame: the same title
+        // bytes in two windows are read twice here (the cells overlap by
+        // `reach`). The frame line says how many.
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::note_refresh_read(from, to, self.window);
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
         if self.card.is_some() && from < to && crate::host::upcheck::on() {
@@ -8306,6 +8618,7 @@ impl Shadow {
                 me: std::sync::OnceLock::new(),
                 size: len.next_multiple_of(PIECE as u64),
                 arena: Arena::No,
+                span: None,
             });
         }
         let shadow = Arc::new(shadow);
@@ -8530,6 +8843,7 @@ mod land_tests {
                 me: std::sync::OnceLock::new(),
             size: len as u64,
             arena: super::Arena::No,
+            span: None,
         });
         Some(shadow)
     }
@@ -9269,6 +9583,7 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
                 me: std::sync::OnceLock::new(),
                 size,
                 arena: Arena::No,
+                span: None,
             }
         });
         if card.is_none() { crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0)); }
@@ -9489,19 +9804,15 @@ fn fine() -> bool {
 /// [`whole_after`], in a busy street (RTX 2080 SUPER, diagnostics runs 194241 and 200421,
 /// 2026-12-01) the windows came to 4,316 MB over 3,511 MB of title memory against 5,222 over
 /// 3,816, the card's lists to 36-39 ms a frame against 42-52, and the submitting thread to
-/// 40-44 ms against 36-41: both sides about 40 ms against the card's 47. `VICTORY_WINDOW_GROW`
-/// `1` or `0` says otherwise.
+/// 40-44 ms against 36-41: both sides about 40 ms against the card's 47.
+///
+/// Taken back to off (2026-12-02): in play (release run 232042, a hotel lobby) a large dark
+/// triangle was drawn across the floor and wall, and objects popped, flickered and stretched:
+/// what this note's last paragraph warns of, a slot showing the shorter window until it is made
+/// again. `VICTORY_WINDOW_GROW=1` still turns it on.
 pub(crate) fn grow() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("VICTORY_WINDOW_GROW") {
-        Ok(v) if v.trim() == "1" => true,
-        Ok(v) if v.trim() == "0" => false,
-        _ => {
-            let on = small_card();
-            tracing::info!(on, "windows grow to what is asked for (VICTORY_WINDOW_GROW unset: on 8 GB cards)");
-            on
-        }
-    })
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_GROW").is_some_and(|v| v == "1"))
 }
 
 /// The steps a growing window's ends lie on: each step it grows by is a new
@@ -9620,6 +9931,111 @@ pub(crate) fn window_cover() -> u64 {
     cover(loose.keys().copied())
 }
 
+/// Ranges (start, end) in order of start, joined where they meet or overlap.
+fn joined_spans(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match out.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => out.push((start, end)),
+        }
+    }
+    out
+}
+
+/// The bytes two lists of joined ranges have in common.
+fn common_bytes(a: &[(u64, u64)], b: &[(u64, u64)]) -> u64 {
+    let (mut i, mut j, mut bytes) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        let (start, end) = (a[i].0.max(b[j].0), a[i].1.min(b[j].1));
+        if end > start {
+            bytes += end - start;
+        }
+        if a[i].1 < b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    bytes
+}
+
+/// What the card's copies of title memory hold twice (`victory scope`'s
+/// first question, 2026-12-02): the card held 1,964 MB of windows and 896
+/// MB of copies of title buffers in run 050349, and nothing said whether
+/// they lie over the same title memory. Counts, from the windows table and
+/// the buffers table (each read alone, never both locks at once): copies of
+/// buffers on the card, their bytes and the title memory they lie over;
+/// the same for windows on the card; the title memory both hold; and of the
+/// windows still in the PC's memory, the bytes a buffer's card copy already
+/// holds. All bytes; counts of copies in [0] and [3].
+pub(crate) fn twice_census() -> [u64; 8] {
+    let mut c = [0u64; 8];
+    let (mut card_windows, mut pc_windows) = (Vec::new(), Vec::new());
+    {
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+        for (&(start, bytes), shadow) in loose.iter() {
+            if shadow.card.is_some() {
+                card_windows.push((start, start + bytes));
+            } else {
+                pc_windows.push((start, start + bytes));
+            }
+        }
+    }
+    let mut card_buffers = Vec::new();
+    {
+        let state = buffers_read();
+        for entry in state.map.values() {
+            if let Some(shadow) = entry.shadow.as_ref()
+                && shadow.card.is_some()
+            {
+                card_buffers.push((shadow.start, shadow.start + shadow.len));
+            }
+        }
+    }
+    c[0] = card_buffers.len() as u64;
+    c[1] = card_buffers.iter().map(|&(s, e)| e - s).sum();
+    let buffers = joined_spans(card_buffers);
+    c[2] = buffers.iter().map(|&(s, e)| e - s).sum();
+    c[3] = card_windows.len() as u64;
+    c[4] = card_windows.iter().map(|&(s, e)| e - s).sum();
+    let windows = joined_spans(card_windows);
+    c[5] = windows.iter().map(|&(s, e)| e - s).sum();
+    c[6] = common_bytes(&buffers, &windows);
+    c[7] = common_bytes(&buffers, &joined_spans(pc_windows));
+    c
+}
+
+/// Every 10 s, in every build: [`twice_census`] as a line.
+pub(crate) fn twice_line() {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let next = NEXT.load(Ordering::Relaxed);
+    if now < next || NEXT.compare_exchange(next, now + 10_000, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let c = twice_census();
+    let mb = |b: u64| b >> 20;
+    tracing::info!(
+        "title memory on the card twice: {} copies of buffers {} MB over {} MB of title memory; {} windows {} MB over {} MB \
+         ({} MB in more than one window);          {} MB both a buffer's copy and a window hold; of the windows in the PC's memory, \
+         {} MB a buffer's card copy already holds; {} windows joined a shared heap, {} heaps ({} MB)",
+        c[0],
+        mb(c[1]),
+        mb(c[2]),
+        c[3],
+        mb(c[4]),
+        mb(c[5]),
+        mb(c[4].saturating_sub(c[5])),
+        mb(c[6]),
+        mb(c[7]),
+        SPAN_JOINS.load(Ordering::Relaxed),
+        SPAN_HEAPS.load(Ordering::Relaxed),
+        mb(SPAN_BYTES.load(Ordering::Relaxed))
+    );
+}
+
 /// The bytes `windows` (start, bytes; in order of start) lie over, each
 /// byte once.
 #[cfg_attr(not(any(test, feature = "diagnostics")), allow(dead_code))]
@@ -9717,6 +10133,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         me: std::sync::OnceLock::new(),
         size: len,
         arena,
+        span: None,
     });
     let shadow = Arc::new(shadow);
     carded(&shadow);
@@ -9867,6 +10284,7 @@ fn made_window(start: u64, len: u64) -> Option<Arc<Shadow>> {
             me: std::sync::OnceLock::new(),
             size: len,
             arena: Arena::No,
+            span: None,
         }
     });
     if card.is_none() { crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}")); }
@@ -10691,7 +11109,7 @@ mod gpu_readonly_tests {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        GROW_STEP, WINDOW, chained, cover, default_card_limits_mb, grid, grow_reach, grown_extent, holder, holding_in,
+        GROW_STEP, WINDOW, chained, common_bytes, cover, default_card_limits_mb, grid, grow_reach, grown_extent, holder, holding_in, joined_spans,
         longest_tail, named_window, overlap, reach_of, resolve_card_limits, tail_of, trim, unsized_window,
         window_of,
     };
@@ -10892,17 +11310,18 @@ mod window_tests {
         let (line, texture_line) = (5_584 * MIB, 4_667 * MIB);
         // Under both lines: as before, with or without room kept.
         assert!(super::window_fits_with(budget, 4_000 * MIB, 64 * MIB, line, texture_line, 0));
-        // The 8 GB card of 2026-11-30: past the texture line, nothing kept: refused, as before.
-        assert!(!super::window_fits_with(budget, 6_500 * MIB, 64 * MIB, line, texture_line, 0));
+        // Past the texture line, nothing kept, under 97 %: fits. 6,500 + 64 of 6,980 is 94 %.
+        assert!(super::window_fits_with(budget, 6_500 * MIB, 64 * MIB, line, texture_line, 0));
         // The same with room kept for windows: it fits while the card stays under 97 %.
         assert!(super::window_fits_with(budget, 6_500 * MIB, 64 * MIB, line, texture_line, 400 * MIB));
         // Not bigger than what is kept, and never past 97 % of the budget.
         assert!(!super::window_fits_with(budget, 6_500 * MIB, 401 * MIB, line, texture_line, 400 * MIB));
         assert!(!super::window_fits_with(budget, 6_740 * MIB, 64 * MIB, line, texture_line, 400 * MIB));
-        // Past the texture line with nothing kept, but under 90 % of the budget: fits (the texture
+        // Past the texture line with nothing kept, but under 97 % of the budget: fits (the texture
         // line lowered to 65 % of 2026-12-01 kept them all out).
         assert!(super::window_fits_with(budget, 5_000 * MIB, 64 * MIB, line, texture_line, 0));
-        assert!(!super::window_fits_with(budget, 6_250 * MIB, 64 * MIB, line, texture_line, 0));
+        assert!(super::window_fits_with(budget, 6_250 * MIB, 64 * MIB, line, texture_line, 0));
+        assert!(!super::window_fits_with(budget, 6_800 * MIB, 64 * MIB, line, texture_line, 0));
     }
 
     #[test]
@@ -10978,6 +11397,17 @@ mod window_tests {
         // Of two as long, the one that begins lower.
         let two = [(cell + 0x8_0000, 0x8_0000), (cell + 0x4_0000, 0x8_0000)];
         assert_eq!(holder(two.into_iter(), ask, end), Some((cell + 0x4_0000, 0x8_0000)));
+    }
+
+    /// Ranges join where they meet, and what two lists share is counted once.
+    #[test]
+    fn joined_ranges_and_what_they_share() {
+        let a = joined_spans(vec![(30, 40), (0, 10), (5, 20), (20, 25)]);
+        assert_eq!(a, [(0, 25), (30, 40)]);
+        let b = joined_spans(vec![(15, 35), (38, 50)]);
+        // 15..25 and 30..35 and 38..40.
+        assert_eq!(common_bytes(&a, &b), 10 + 5 + 2);
+        assert_eq!(common_bytes(&a, &[]), 0);
     }
 
     /// What windows lie over counts each byte once.

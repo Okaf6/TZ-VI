@@ -100,6 +100,16 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_POOL_SMALL", "0"),
     ("VICTORY_TABLED_REREAD", "1"),
     ("VICTORY_QUEUE_HOST_TEXTURES", "0"),
+    // Title physical pages in 16 MiB sections, not one 6 GiB section whose
+    // view list every map and unmap waits on (`xmem.rs` `section_pages`;
+    // from ProjectLeonida/mandy, where a frame went 111.6 -> 91.7 ms).
+    ("VICTORY_SECTION_MB", "16"),
+    // A read of title memory in place waits only for the changes of mapping
+    // that meet its range, not for every one (`watch.rs` `RANGES`). The same
+    // idea is mandy's `LEONIDA_REMAP_SPANS`, on there: standing, 5 to 13 ms
+    // a frame held; streaming, up to 192 ms a frame held and frames of 160
+    // to 580 ms with one lock for all.
+    ("VICTORY_RANGE_LOCK", "1"),
     // Descriptor heaps' records
     ("VICTORY_HEAP_SYNC_FIRST", "1"),
     ("VICTORY_SYNC_IN_PLACE", "1"),
@@ -128,8 +138,9 @@ const SETTINGS: &[(&str, &str)] = &[
     // are taken anew, small buffers share card memory (off since .8; on again 2026-11-28)
     ("VICTORY_SLOT_EVICT", "1"),
     ("VICTORY_SAMPLED_MARKS", "1"),
-    // Off (2026-11-28): textures it let go flickered on foliage in play.
-    ("VICTORY_SAMPLED_EVICT", "0"),
+    // "long" (2026-12-02): only past the card's budget, and only textures no shader drew for
+    // 30 s (`sampled::evict_mode`). "1" (3 s) flickered on foliage in play (2026-11-28).
+    ("VICTORY_SAMPLED_EVICT", "long"),
     ("VICTORY_ALLOCATOR_TRIM", "1"),
     ("VICTORY_BUDGET_PACK", "1"),
     // The set the 2026-11-30 native 1440p route benches ran with (route2,
@@ -153,6 +164,14 @@ const SETTINGS: &[(&str, &str)] = &[
     // to a point on every card, Series S and X, RT on and off (#4028 #4055
     // #4012 #4024 #4038 #4058; none on .29.05), the fault the UNIFIED_ALIAS
     // note in shadow.rs describes. Their gain was 1 fps.
+    // Fewer draws. The card's time follows the draw count (a street at 6,700
+    // to 7,500 draws is 53 to 59 ms). trustno1-coder/VIctory-NVIDIA#446 measured
+    // lodScale 1.0 to 0.6: 5,945 draws / 172 ms to 4,212 / 125 ms at one spot.
+    // `off` or `0` leaves the title's own value. A build whose bytes differ is
+    // left alone (`detail`).
+    ("VICTORY_LOD_SCALE", "0.6"),
+    ("VICTORY_SMALL_CULL", "2"),
+    ("VICTORY_VEHICLE_LOD_BIAS", "0.5"),
 ];
 
 /// Settings a start keeps from its surroundings; every other

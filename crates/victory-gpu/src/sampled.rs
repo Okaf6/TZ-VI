@@ -135,16 +135,55 @@ fn used_words_for(null: u32) -> usize {
     slots.div_ceil(32).next_multiple_of(4 * PARTS).min(SAMPLED_MARKS as usize)
 }
 
-/// With `VICTORY_SAMPLED_EVICT=1` (and the marks): slot eviction lets go
-/// of textures picked by index that no shader marked within its idle time
-/// (`crate::descriptor::evictable_slots`), and a slot of theirs a shader
-/// reads again is queued as a title write (see [`evicted`]).
+/// With the marks: whether slot eviction lets go of textures picked by index
+/// that no shader marked (`crate::descriptor::evictable_slots`); a slot of
+/// theirs a shader reads again is queued as a title write (see [`evicted`]).
+/// How, [`evict_mode`].
 pub(crate) fn evict_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        victory_shader::emit::sampled_marks_on() && std::env::var_os("VICTORY_SAMPLED_EVICT").is_some_and(|v| v == "1")
+    evict_mode() != 0
+}
+
+/// `VICTORY_SAMPLED_EVICT`: `0` never; `1` once no shader marked them within
+/// slot eviction's idle time (3 s past the card's budget); unset or `long`
+/// (the default) does not null them. Nulling past the whole budget left the
+/// bytes in the blocks (run 011138: 22,295 slots still null, 1.2 to 1.4 GB
+/// free inside them) and the surfaces went white. At 90 % of the budget
+/// (run 005719) the slots went null while the card's use stayed where it was.
+///
+/// `1` was off in `victory play` since 2026-11-28: foliage flickered. At 3 s a
+/// texture out of view while the camera turned went, and when it came back
+/// into view its slot was null until a readback saw it marked and its copy
+/// was made again: frames at the rates of an 8 GB card. Kept off, the textures
+/// shaders pick by index could never leave: at Series X 3840x2160 on an RTX
+/// 2080 SUPER (run 235455, 2026-12-02) they held 2,199 MB of the card, 1.1 GB
+/// of them marked by no shader in their idle time, while 717 windows of title
+/// memory (4,380 MB) that draws read every frame stayed in the PC's memory, 190
+/// turned away for room, and the flush for them found 5 MB to let go.
+pub(crate) fn evict_mode() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        if !victory_shader::emit::sampled_marks_on() {
+            return 0;
+        }
+        match std::env::var("VICTORY_SAMPLED_EVICT").as_deref().map(str::trim) {
+            Ok("0") => 0,
+            Ok("1") => 1,
+            _ => 2,
+        }
     })
 }
+
+/// What a texture picked by index must have gone unmarked for before an idle
+/// eviction lets it go: a place left, not a view turned from. The default
+/// [`evict_mode`] no longer does that (the bytes stayed in the blocks); `1` uses
+/// the short idle instead. Kept so a later idle can name the same wait.
+///
+/// 30 s was too short at the standard (run 001447, standing by the water):
+/// index slots put back to null stayed null (34,000 of them), and the ones
+/// made again had been away 29 to 107 s. The shore foliage showed as white
+/// shards. Two minutes covers that look away and back.
+#[allow(dead_code)]
+pub(crate) const LONG_IDLE_MS: u64 = 120_000;
 
 /// Slots picked by index that slot eviction put back to null, by index,
 /// with the heaps (addresses) they are of.
@@ -305,7 +344,7 @@ fn consume_readback(m: &Marks, frame: u64) {
             bytes >> 20,
             if evict_on() {
                 format!(
-                    "; let go with them (VICTORY_SAMPLED_EVICT=1), since the start: {noted} slots picked by index put back to null, \
+                    "; let go with them (VICTORY_SAMPLED_EVICT), since the start: {noted} slots picked by index put back to null, \
                      {queued} of them queued again as a shader read them, {waiting} null now"
                 )
             } else {

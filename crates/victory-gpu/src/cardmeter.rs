@@ -177,13 +177,17 @@ pub(crate) fn line(frames: f64) {
     tracing::info!(
         "the card's time per frame by kind of list (card meter, read a second after the frames): {:.1} ms in the title's \
          {:.0} lists and our present copies, {:.1} ms in {:.0} of our lists that bring the card's copies up to date, \
-         {:.1} ms in {:.0} of our compare lists",
+         {:.1} ms in {:.0} of our compare lists; beside it, windows on the card {} MB, texture blocks {}, texture copies in \
+         the PC's memory {} MB",
         ms(lists_us),
         lists as f64 / frames,
         ms(sync_us),
         syncs as f64 / frames,
         ms(check_us),
-        checks as f64 / frames
+        checks as f64 / frames,
+        crate::shadow::window_card_bytes() >> 20,
+        crate::pool::texture_blocks(),
+        crate::resource::PC_TEXTURES[1].load(Relaxed) >> 20,
     );
 }
 
@@ -228,10 +232,13 @@ pub(crate) fn end(list: &ID3D12GraphicsCommandList, span: Span) {
 
 /// Whether the card's time is also measured pipeline by pipeline inside the
 /// title's lists (`VICTORY_CARD_METER_PIPELINES=1`; off by default: two
-/// more queries and a resolve at every change of pipeline).
+/// more queries and a resolve at every change of pipeline), or while
+/// `victory scope` has it on (`scope::Flag::Pipelines`; a span open when it
+/// is turned off is closed where the list ends).
 pub(crate) fn pipelines() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var_os("VICTORY_CARD_METER_PIPELINES").is_some_and(|v| v == "1"))
+    on() && (*ON.get_or_init(|| std::env::var_os("VICTORY_CARD_METER_PIPELINES").is_some_and(|v| v == "1"))
+        || crate::scope::flag(crate::scope::Flag::Pipelines))
 }
 
 /// The pipeline `name` is bound on `list` here: the first timestamp of a

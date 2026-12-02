@@ -7442,6 +7442,8 @@ pub(crate) mod gaps;
 mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
 mod panel;
+/// The trainer menu (INS).
+mod trainer;
 pub(crate) mod place;
 mod ui;
 mod pacing;
@@ -8296,6 +8298,21 @@ impl Host {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
                     let timed = crate::cardmeter::begin(list, crate::cardmeter::Kind::Sync);
+                    // Windows that share a heap overlap. One aliasing barrier before the
+                    // copies makes a write through one of them defined for the others.
+                    if dirty.iter().any(|(shadow, _)| shadow.shares_span()) {
+                        let barrier = D3D12_RESOURCE_BARRIER {
+                            Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
+                            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                                Aliasing: std::mem::ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
+                                    pResourceBefore: std::mem::ManuallyDrop::new(None),
+                                    pResourceAfter: std::mem::ManuallyDrop::new(None),
+                                }),
+                            },
+                        };
+                        list.ResourceBarrier(&[barrier]);
+                    }
                     if upcheck::on() {
                         looks = upcheck::record(self, list, &dirty);
                     }
@@ -13401,6 +13418,19 @@ fn split_line(frames: f64) {
         r[2] / 1e6,
         if front_sift() { "on" } else { "off" },
     );
+    let [n, asked, copying, pages, bytes, guarded] = crate::shadow::big_refreshes();
+    if n > 0 {
+        tracing::info!(
+            "refreshes of spans of 64 MB and more per frame: {:.1} ({:.1} of them guarded), {:.2} ms asking and guarding \
+             again (watch::writes), {:.2} ms copying, {:.0} pages found written, {:.1} MB copied",
+            n as f64 / frames,
+            guarded as f64 / frames,
+            asked as f64 / 1e6 / frames,
+            copying as f64 / 1e6 / frames,
+            pages as f64 / frames,
+            bytes as f64 / 1048576.0 / frames,
+        );
+    }
     tracing::info!(
         "asking about title memory per frame, all threads: {:.0} kernel askings over {:.0} MB ({:.1} ms, {:.0} pages of 4 KiB found \
          written, {:.0} askings refused); {:.0} questions about holes; view ranges: {:.0} answered by their \
@@ -15895,6 +15925,8 @@ struct Presenter {
     advisor: panel::Advisor,
     /// The F1 settings menu.
     menu: menu::Menu,
+    /// The trainer menu (INS), over the corner.
+    trainer: trainer::Trainer,
     /// The swap chain lets a frame be shown at once ([`tearing`]): its flags, kept for
     /// ResizeBuffers, which may not change them.
     tearing: bool,
@@ -15987,8 +16019,6 @@ struct Meter {
     budget: pacing::Window,
     samples: Option<Vec<u128>>,
     intervals: Vec<f32>,
-    /// The caption the window had, once read.
-    caption: Option<Vec<u16>>,
 }
 
 /// The length of each presented frame, in tenths of a millisecond (diagnostics builds):
@@ -16074,7 +16104,6 @@ impl Meter {
             budget: pacing::Window::default(),
             samples: std::env::var_os("VICTORY_FRAME_SAMPLES").filter(|v| v == "1").map(|_| Vec::new()),
             intervals: Vec::with_capacity(512),
-            caption: None,
         }
     }
 
@@ -16332,6 +16361,7 @@ impl Meter {
             self.each.line();
             crate::procmem::line();
             crate::hwrt::report_line(frames);
+            crate::budget::line();
             let table_slot_drops = crate::draw::take_table_slot_drops();
             let table_slot_frames = std::mem::take(&mut self.table_slot_frames);
             let table_slot_drops_per_frame = table_slot_drops as f64 / table_slot_frames as f64;
@@ -16656,13 +16686,15 @@ impl Meter {
                 }
             }
             let [raw_srv, raw_uav] = crate::descriptor::host::raw_view_counts();
+            let capped = crate::list::take_draw_cap() as f64 / frames;
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                  {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \
                  GPU; {back_ms:.1} copying back {back_mb:.1} MB), {draws:.0} draws/frame, \
                  dropped {dropped:.0} draws or dispatches ({making} being made) and \
                  {indirect:.0} indirect ({left_out:.0} of all these left out on purpose: \
-                 ray-tracing passes without the structure builder); heap buffers {picked:.1} passes {picked_ms:.1} ms;                  texture slots written so far: {placed} placed, {objects} of objects; \
+                 ray-tracing passes without the structure builder); {capped:.0} left out by \
+                 VICTORY_DRAW_CAP; heap buffers {picked:.1} passes {picked_ms:.1} ms;                  texture slots written so far: {placed} placed, {objects} of objects; \
                  textures picked by index: {picked_textures} uploaded so far ({picked_mb} MB), \
                  {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with                  unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x,                  unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}; \
                  raw view clamp (past end, shortened, sub-dword, unaligned) since start: SRV {raw_srv:?}, UAV {raw_uav:?}; \
@@ -16721,21 +16753,16 @@ impl Meter {
                 }
             }
         }
-        if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
-        }
-        let Some(caption) = &self.caption else { return };
-        // With frame generation showing more frames than are rendered, both rates.
+        // The bar is ours: TZ-Victory, then the same frame numbers. The
+        // window's own title was "VIctory", which is what the bar showed.
         let text = match crate::streamline::shown_per_frame() {
-            1 => format!(" | VIctory-NVIDIA {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
-            per => format!(" | VIctory-NVIDIA {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame", fps * f64::from(per)),
+            1 => format!("TZ-Victory | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
+            per => format!(
+                "TZ-Victory | {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame",
+                fps * f64::from(per)
+            ),
         };
-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+        let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
@@ -17142,6 +17169,7 @@ impl Host {
             p.notice.draw(self, copy, &back, (width, height), format);
             p.advisor.draw(self, copy, &back, (width, height), format, p.notice.showing());
             p.menu.draw(self, copy, &back, (width, height), format);
+            p.trainer.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
             if composed {
@@ -17256,6 +17284,7 @@ impl Host {
             p.panel.frame(p.meter.line_due());
             p.advisor.frame();
             p.menu.frame();
+            p.trainer.frame();
             p.meter.frame(p.hwnd, shown.0, retry);
             showing.end();
             #[cfg(feature = "diagnostics")]
@@ -17431,6 +17460,7 @@ impl Host {
                 notice: panel::Notice::new(),
                 advisor: panel::Advisor::new(),
                 menu: menu::Menu::new(),
+                trainer: trainer::Trainer::new(),
                 tearing,
                 presents_tearing: tearing,
                 present_refused: false,
@@ -18261,6 +18291,60 @@ impl Host {
             }
         }
     }
+
+    /// A default heap of `size` bytes for card windows that share it ([`crate::shadow`]).
+    /// The same residency path as [`Self::uav_buffer_now`].
+    pub(crate) fn span_heap(&self, size: u64) -> Option<ID3D12Heap> {
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: size.max(1),
+            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | buffer_not_resident(),
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation of a device-local buffer heap.
+        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
+        let made = made.and_then(|()| match &heap {
+            Some(h) if wait_resident_buffers() => resident_soon(&self.device, h, true),
+            _ => buffer_mapped(&self.device),
+        });
+        match made {
+            Ok(()) => heap,
+            Err(e) => {
+                tracing::warn!(error = %e, size, "no heap for shared card windows");
+                None
+            }
+        }
+    }
+
+    /// A buffer of `size` bytes placed at `offset` in `heap`, byte 0 of the buffer being that offset.
+    pub(crate) fn place_uav(&self, heap: &ID3D12Heap, offset: u64, size: u64) -> Option<ID3D12Resource> {
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Alignment: u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT),
+            Width: size.max(1),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: Default::default(),
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: `offset` is 64 KiB aligned and `offset + size` lies in `heap`. The heap outlives the buffer.
+        let made = unsafe {
+            self.device.CreatePlacedResource(heap, offset, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
+        };
+        if let Err(e) = made {
+            tracing::warn!(error = %e, offset, size, "no placed card window");
+            return None;
+        }
+        if let Some(buffer) = &buffer {
+            hot(&self.device, buffer);
+        }
+        buffer
+    }
 }
 
 /// For adapters without device-removed data (the software one): the last
@@ -18704,7 +18788,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             ex,
             CLASS,
-            w!("VIctory"),
+            w!("TZ-Victory"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             at,
             at,

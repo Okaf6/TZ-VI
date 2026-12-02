@@ -51,6 +51,15 @@ pub fn heap_block(size: usize, made: bool) {
     }
 }
 
+/// Bytes of the title's heap blocks alive now ([`heap_block`]).
+pub fn heap_bytes() -> u64 {
+    HEAP_BLOCKS[1].load(Relaxed)
+}
+
+/// The title's own committed bytes at console addresses at the last walk (private, mapped), for the
+/// memory ledger (`budget.rs`); 0 before the first walk.
+pub(crate) static TITLE_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// A section of physical pages of `bytes` bytes was made.
 pub fn section_made(bytes: u64) {
     SECTIONS[0].fetch_add(1, Relaxed);
@@ -253,6 +262,8 @@ fn log() {
     // Ours, in the process's own commit. The texture staging and the upload
     // buffers are the card driver's (system memory it shares with the card).
     let ours = shader_bytes + translated_bytes + copies[1] + heap[1];
+    TITLE_BYTES[0].store(census.private[0], Relaxed);
+    TITLE_BYTES[1].store(census.mapped[0], Relaxed);
     let found = census.private[0] + census.mapped[0] + ours;
     let seen = census.private[0] + census.private[1] + census.mapped[0] + mapped_other;
     let heaps = if std::env::var_os("VICTORY_PROCESS_HEAPS").is_some_and(|v| v != "0") {

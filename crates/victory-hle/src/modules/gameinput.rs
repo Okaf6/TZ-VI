@@ -3968,9 +3968,10 @@ mod host {
         }
 
         fn keys(&mut self) -> Vec<KeyState> {
-            // The F1 settings menu takes the keyboard while it is shown.
+            // The F1 settings menu and the trainer (INS) take the keyboard while shown.
             if matches!(controls(), Controls::Gamepad | Controls::DualSense)
                 || victory_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+                || victory_gpu::trainer::open()
             {
                 return Vec::new();
             }

@@ -1424,6 +1424,79 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
     PAGES.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The most pages of one section: `VICTORY_SECTION_MB=<MiB>` makes an
+/// allocation of sections of that many MiB at most (0 or not a number: all
+/// its pages in one section, as before). `victory play` sets 16.
+///
+/// The title asks for its 6.1 GiB of pages in one call and maps them a
+/// 64 KiB page at a time: one section with views by the hundred thousand.
+/// As the projects that found it tell it, Windows keeps with each section
+/// the list of its views, and what moves a section's pages (the worker that
+/// gathers large pages, trimming) walks that list for each page, holding
+/// the section's lock, which every map and unmap the title makes needs too.
+/// Their numbers, not ours: vilocity, a map 114 us and an unmap 182 us, and
+/// with 2 MiB sections 11 and 3 us; CGBJ, a kernel trace, per call map
+/// 53 -> 3 us and unmap 99 -> 11 us with 16 MiB sections;
+/// ProjectLeonida/mandy, a frame of 111.6 -> 91.7 ms with 16. Not measured
+/// here yet.
+///
+/// Nothing else changes: bytes and addresses are as before. A run of pages
+/// for a mapping or a write ends at a section's end as it did at an
+/// allocation's ([`runs`] compares sections), so a title mapping over a cut
+/// is a view a section, a DirectStorage destination over one gets no window
+/// in place ([`page_window`]) and is written run by run
+/// ([`write_physical`]); the GPU side keeps its sections in a list
+/// (`inplace::title_memory_section`), each with its own whole view.
+///
+/// Not with renderer port 1 (`VICTORY_PORT_CONSTANTS=1`), whose 32-bit heap
+/// must be one stretch of one section, nor under Wine, where a section is a
+/// sparse file with no such list.
+///
+/// Ported from ProjectLeonida/mandy (`LEONIDA_SECTION_MB`), itself from
+/// Op-lite/OP-lite e5e7120 and trustno1-coder/VIctory-NVIDIA PR #44 (a port
+/// of vilocity 0f44a1706); GPL-3.0 as this project.
+fn section_pages() -> usize {
+    #[cfg(test)]
+    if let Some(pages) = TEST_SECTION_PAGES.get() {
+        return pages;
+    }
+    static PAGES: LazyLock<usize> = LazyLock::new(|| {
+        let pages = pages_per_section(std::env::var("VICTORY_SECTION_MB").ok().as_deref());
+        if pages == usize::MAX || on_wine() {
+            return usize::MAX;
+        }
+        if port_on() {
+            tracing::warn!(
+                "VICTORY_SECTION_MB is left out with VICTORY_PORT_CONSTANTS=1: renderer port 1 needs its 32-bit heap in one section"
+            );
+            return usize::MAX;
+        }
+        tracing::info!(
+            mb = pages * PAGE / MIB,
+            "physical pages: an allocation is made of sections of at most this many MiB (VICTORY_SECTION_MB)"
+        );
+        pages
+    });
+    *PAGES
+}
+
+/// [`section_pages`] for a value of `VICTORY_SECTION_MB`: whole MiB.
+fn pages_per_section(mb: Option<&str>) -> usize {
+    match mb
+        .and_then(|mb| mb.trim().parse::<usize>().ok())
+        .map_or(0, |mb| mb.saturating_mul(MIB / PAGE))
+    {
+        0 => usize::MAX,
+        pages => pages,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's [`section_pages`], for its thread only.
+    static TEST_SECTION_PAGES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// `count` is in and out (pages wanted, pages given); all or nothing here.
 pub extern "system" fn XMemAllocatePhysicalPages(
     flags: u64,
@@ -1442,17 +1515,25 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     // retains its existing pagefile sections even if it reads the same
     // cross-platform configuration.
     let dir = on_wine().then(|| PAGE_FILES.get()).flatten().map(PathBuf::as_path);
-    let section = match Section::new(size, n, dir) {
-        Ok(section) => Arc::new(section),
-        Err(error) => {
-            tracing::warn!(n, file_backed = dir.is_some(), %error, "XMemAllocatePhysicalPages failed");
-            // Requested file backing is fail-closed: never retry this large
-            // allocation against the pagefile and consume the host's RAM.
-            // SAFETY: checked non-null.
-            unsafe { count.write(0) };
-            return 0;
+    // Sections of `section_pages` pages at most (all of them in one when the
+    // switch is off): see there for why.
+    let per = section_pages().clamp(1, n);
+    let mut sections: Vec<Arc<Section>> = Vec::with_capacity(n.div_ceil(per));
+    for first in (0..n).step_by(per) {
+        let here = per.min(n - first);
+        match Section::new(here * PAGE, here, dir) {
+            Ok(section) => sections.push(Arc::new(section)),
+            Err(error) => {
+                tracing::warn!(n, file_backed = dir.is_some(), %error, "XMemAllocatePhysicalPages failed");
+                // Requested file backing is fail-closed: never retry this large
+                // allocation against the pagefile and consume the host's RAM.
+                // (The sections made so far close with `sections`.)
+                // SAFETY: checked non-null.
+                unsafe { count.write(0) };
+                return 0;
+            }
         }
-    };
+    }
     if dir.is_some() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -1465,39 +1546,51 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     }
     tracing::debug!(
         n,
+        sections = sections.len(),
         flags = format_args!("{flags:#x}"),
         "XMemAllocatePhysicalPages"
     );
-    // Eligibility belongs to this exact section, not an environment flag.
-    // Disk mappings under Wine have returned success from native GPU import
-    // APIs while exposing corrupt bytes, so they are always excluded.
-    victory_gpu::title_memory_section(
-        section.handle as usize,
-        size as u64,
-        section.native_gpu_importable(),
-    );
-    victory_gpu::procmem::section_made(size as u64);
+    for section in &sections {
+        // Eligibility belongs to this exact section, not an environment flag.
+        // Disk mappings under Wine have returned success from native GPU import
+        // APIs while exposing corrupt bytes, so they are always excluded.
+        victory_gpu::title_memory_section(
+            section.handle as usize,
+            (section.pages * PAGE) as u64,
+            section.native_gpu_importable(),
+        );
+        victory_gpu::procmem::section_made((section.pages * PAGE) as u64);
+    }
     let mut table = page_table_mut();
     let Some(first) = table.take(n) else {
         drop(table);
         // The title keeps 21 bits of a number (`FRAMES`).
         tracing::warn!(n, "XMemAllocatePhysicalPages: out of page numbers");
-        // SAFETY: checked non-null. The section goes with `section`.
+        // SAFETY: checked non-null. The sections go with `sections`.
         unsafe { count.write(0) };
         return 0;
     };
     for index in 0..n {
         let slice = Slice {
-            section: section.clone(),
-            index,
+            section: sections[index / per].clone(),
+            index: index % per,
         };
         table.pages.insert(first + index * FRAMES, slice);
     }
+    let held = sections.iter().map(|section| section.pages * PAGE).sum::<usize>();
+    physical_bytes(held as isize);
     // Title memory is touched without our locks: a fault there may wait for
     // a mapping call, which takes them.
     drop(table);
     if trace_sections() {
-        tracing::info!(section = section.handle as usize, first_page = first, pages = n, "xmem physical pages allocated");
+        for (i, section) in sections.iter().enumerate() {
+            tracing::info!(
+                section = section.handle as usize,
+                first_page = first + i * per * FRAMES,
+                pages = section.pages,
+                "xmem physical pages allocated"
+            );
+        }
     }
     for index in 0..n {
         // SAFETY: the title passes room for `n` page numbers.
@@ -1531,7 +1624,9 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
             tracing::info!(section, pages, "xmem physical pages freed");
         }
     }
+    let freed = gone.len() * PAGE;
     drop(gone);
+    physical_bytes(-(freed as isize));
     1
 }
 
@@ -3863,18 +3958,45 @@ pub struct WorkingSet {
     pub kernel_pool_limit: u32,
 }
 
+/// Physical pages the title holds now, in bytes (`XMemAllocatePhysicalPages`
+/// and `XMemFreePhysicalPages`). Not the lifetime total: a freed page leaves.
+static PHYSICAL_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+fn physical_bytes(delta: isize) {
+    if delta >= 0 {
+        PHYSICAL_BYTES.fetch_add(delta as usize, Ordering::Relaxed);
+    } else {
+        PHYSICAL_BYTES.fetch_sub((-delta) as usize, Ordering::Relaxed);
+    }
+}
+
+/// `VICTORY_TITLE_USED=own`: what the title is told it uses is its own heap
+/// and the physical pages it holds, not our process's commit (the layer and
+/// the driver included). Run 091752 was told 7,838 MB used against a limit of
+/// 7,776 MB before the world loaded. Anything else, and a deleted line, is
+/// the process's commit as before.
+fn title_used_own() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TITLE_USED").is_some_and(|v| v == "own"))
+}
+
 /// The title's memory limit (its budget less what it handed the system)
-/// and our process's commit as what it uses.
+/// and what it is told it uses.
 fn title_memory() -> (usize, usize) {
-    let mut counters = PROCESS_MEMORY_COUNTERS {
-        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: our own process and a sized structure.
-    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     let (gpu_optimal, standard) = victory_gpu::console::current().title_memory();
     let limit = gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed);
-    (limit, counters.PagefileUsage)
+    let used = if title_used_own() {
+        PHYSICAL_BYTES.load(Ordering::Relaxed) + victory_gpu::procmem::heap_bytes() as usize
+    } else {
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: our own process and a sized structure.
+        unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+        counters.PagefileUsage
+    };
+    (limit, used)
 }
 
 /// `GlobalMemoryStatusEx`, with the physical memory the title's: its limit
@@ -3934,22 +4056,33 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
         gpu_optimal_limit: victory_gpu::console::current().title_memory().0,
         ..Default::default()
     };
-    // What the title is told, logged at the first asking and at every
-    // 1,024th: "used" is all the process has committed, the layer's own
-    // memory and the card's included (27 GB in run 60's gameplay against a
-    // limit of 13.5 GB). A title that budgets its streaming from these two
-    // figures believes it is far over its limit.
-    // shortcut: the figure is not yet the title's own memory alone (its
-    // heaps and the pages it mapped); count those if this line shows the
-    // title asking.
+    // What the title is told. With `VICTORY_TITLE_USED=own`, "used" is the
+    // title's heap and the physical pages it holds. Otherwise it is all the
+    // process has committed, the layer's own memory and the card's included
+    // (7,838 MB against a limit of 7,776 MB before the world loaded, run
+    // 091752). A title that budgets its streaming from these two figures
+    // then believes it is over its limit from the first second.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static LAST_SEC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
-    if asked.is_multiple_of(1024) {
+    let first = *FIRST.get_or_init(std::time::Instant::now);
+    let sec = first.elapsed().as_secs();
+    let mode = if title_used_own() { "own" } else { "process" };
+    // The first minute, one line a second: how often it asks, and what it
+    // was told. After that, every 1,024th, as before.
+    let say = if sec < 60 {
+        LAST_SEC.swap(sec, Ordering::Relaxed) != sec
+    } else {
+        asked.is_multiple_of(1024)
+    };
+    if say {
         tracing::info!(
             asked = asked + 1,
             which = _which,
             limit_mb = stats.title_limit >> 20,
             used_mb = stats.title_used >> 20,
+            mode,
             "the title asks how much memory it uses"
         );
     }
@@ -5989,6 +6122,37 @@ mod tests {
             assert_eq!(XMemMapPhysicalPages(at, 3, std::ptr::null()), at);
         }
         assert_eq!(XMemFreePhysicalPages(3, pages.as_ptr()), 1);
+    }
+
+    #[test]
+    fn section_sizes_come_from_the_switch() {
+        assert_eq!(pages_per_section(None), usize::MAX);
+        assert_eq!(pages_per_section(Some("0")), usize::MAX);
+        assert_eq!(pages_per_section(Some("off")), usize::MAX);
+        assert_eq!(pages_per_section(Some("2")), 32);
+        assert_eq!(pages_per_section(Some(" 16 ")), 256);
+    }
+
+    /// (`VICTORY_SECTION_MB`) An allocation of more pages than a section
+    /// holds is several sections: runs end at the cut, the bytes are in the
+    /// pages their numbers say on either side of it, a DirectStorage write
+    /// over the cut lands, and there is no window in place over it.
+    #[test]
+    fn a_large_allocation_is_several_sections() {
+        let was = TEST_SECTION_PAGES.replace(Some(4));
+        let per = section_pages();
+        let n = per + 3;
+        let pages = allocate(n);
+        let lengths: Vec<usize> = runs(&pages, 0, n * PAGE).expect("known pages").iter().map(|&(_, n)| n).collect();
+        assert_eq!(lengths, vec![per, 3]);
+        let cut = &pages[per - 1..per + 1];
+        assert!(write_physical(cut, PAGE - 2, &[1, 2, 3, 4]));
+        let (a, b) = (page_bytes(cut[0]), page_bytes(cut[1]));
+        assert_eq!([a[PAGE - 2], a[PAGE - 1], b[0], b[1]], [1, 2, 3, 4]);
+        assert!(page_window(cut, 0, 2 * PAGE).is_none(), "no window in place over a cut");
+        assert!(page_window(&pages[..2], 0, 2 * PAGE).is_some());
+        assert_eq!(XMemFreePhysicalPages(n, pages.as_ptr()), 1);
+        TEST_SECTION_PAGES.set(was);
     }
 
     #[test]

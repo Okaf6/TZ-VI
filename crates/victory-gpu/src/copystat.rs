@@ -440,6 +440,11 @@ fn owned(i: usize) -> u64 {
     OWN.iter().fold(0u64, |sum, b| sum.wrapping_add(b.0[i].load(Relaxed)))
 }
 
+/// Bytes of all our own blocks alive now, for the memory ledger (`budget.rs`).
+pub(crate) fn own_bytes() -> u64 {
+    (0..4).fold(0u64, |sum, i| sum.wrapping_add(owned(i)))
+}
+
 /// The class of [`OWN`] a block of `size` bytes counts in.
 fn block_class(size: usize) -> usize {
     match size {
@@ -1735,6 +1740,7 @@ pub(crate) fn presented() {
     PRESENTED_AT.store(now_us(), Relaxed);
     RECORDED_SINCE.store(false, Relaxed);
     SUBMITTED_SINCE.store(false, Relaxed);
+    finish_refresh_reads();
 }
 
 fn page_faults() -> u64 {
@@ -2098,6 +2104,7 @@ pub(crate) fn log(frames: f64) {
         tracing::info!("  list calls by method, all threads (VICTORY_CALL_STATS=1): {}", top.join(", "));
     }
     log_memory();
+    log_refresh_reads(frames);
     let ranges = RANGES.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut ranges: Vec<_> = ranges.into_iter().flatten().collect();
     ranges.sort_by_key(|&(_, (_, bytes, _, _))| std::cmp::Reverse(bytes));
@@ -2115,6 +2122,102 @@ pub(crate) fn log(frames: f64) {
             us as f64 / 1e3 / frames
         );
     }
+}
+
+/// Refresh reads handed over by a thread, not yet closed into a frame:
+/// `(start, end, window)`.
+static REFRESH_READS: Mutex<Vec<(usize, usize, bool)>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// Reads this thread has made and not handed over.
+    static REFRESH_LOCAL: std::cell::RefCell<Vec<(usize, usize, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Bytes read from title memory by refreshes since the last line, and how
+/// many of those addresses were distinct inside one presented frame: all
+/// copies, then windows alone. A byte read for two copies in one frame
+/// counts twice in the bytes and once in the distinct.
+static REFRESH_COVER: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// A refresh read `[from, to)` of title memory into a copy (`window`: the
+/// copy is a window). Noted until the frame is presented.
+pub(crate) fn note_refresh_read(from: usize, to: usize, window: bool) {
+    if from >= to {
+        return;
+    }
+    REFRESH_LOCAL.with(|local| local.borrow_mut().push((from, to, window)));
+}
+
+/// Moves this thread's notes onto the frame. Called when a worker's chunk
+/// ends and when a refresh returns, so a present on another thread still
+/// sees them.
+pub(crate) fn publish_refresh_reads() {
+    REFRESH_LOCAL.with(|local| {
+        let mut local = local.borrow_mut();
+        if local.is_empty() {
+            return;
+        }
+        REFRESH_READS.lock().unwrap_or_else(|e| e.into_inner()).append(&mut local);
+    });
+}
+
+/// Closes the frame: this thread's notes, then every note handed over since
+/// the last present, as one cover.
+fn finish_refresh_reads() {
+    publish_refresh_reads();
+    let runs = std::mem::take(&mut *REFRESH_READS.lock().unwrap_or_else(|e| e.into_inner()));
+    if runs.is_empty() {
+        return;
+    }
+    let (bytes, distinct) = covered(&runs, |_| true);
+    let (windows, windows_distinct) = covered(&runs, |window| window);
+    REFRESH_COVER[0].fetch_add(bytes, Relaxed);
+    REFRESH_COVER[1].fetch_add(distinct, Relaxed);
+    REFRESH_COVER[2].fetch_add(windows, Relaxed);
+    REFRESH_COVER[3].fetch_add(windows_distinct, Relaxed);
+}
+
+/// Bytes of `runs` that `keep` accepts, and the bytes of their union.
+fn covered(runs: &[(usize, usize, bool)], keep: impl Fn(bool) -> bool) -> (u64, u64) {
+    let mut spans: Vec<(usize, usize)> = runs.iter().filter(|run| keep(run.2)).map(|run| (run.0, run.1)).collect();
+    let bytes = spans.iter().map(|&(from, to)| (to - from) as u64).sum();
+    spans.sort_unstable();
+    let mut distinct = 0u64;
+    let mut open: Option<(usize, usize)> = None;
+    for (from, to) in spans {
+        open = Some(match open {
+            Some((start, end)) if from <= end => (start, end.max(to)),
+            Some((start, end)) => {
+                distinct += (end - start) as u64;
+                (from, to)
+            }
+            None => (from, to),
+        });
+    }
+    if let Some((start, end)) = open {
+        distinct += (end - start) as u64;
+    }
+    (bytes, distinct)
+}
+
+/// The frame line for [`finish_refresh_reads`].
+fn log_refresh_reads(frames: f64) {
+    let [bytes, distinct, windows, windows_distinct] =
+        [0, 1, 2, 3].map(|i| REFRESH_COVER[i].swap(0, Relaxed) as f64 / frames);
+    if bytes == 0.0 {
+        return;
+    }
+    let mb = |n: f64| n / 1e6;
+    tracing::info!(
+        "refresh reads of title memory per frame: {:.2} MB copied, {:.2} MB distinct addresses ({:.2} MB read again for another copy in the same frame); windows {:.2} MB copied, {:.2} MB distinct ({:.2} MB read again)",
+        mb(bytes),
+        mb(distinct),
+        mb(bytes - distinct),
+        mb(windows),
+        mb(windows_distinct),
+        mb(windows - windows_distinct)
+    );
 }
 
 #[cfg(test)]
@@ -2193,5 +2296,31 @@ mod memory_map_tests {
              1 of 64.00 MB write-combined: 20 MB (0 MB in memory); \
              1 of 32.00 MB: 20 MB (20 MB in memory)"
         );
+    }
+}
+
+#[cfg(test)]
+mod refresh_read_tests {
+    use super::covered;
+
+    /// Two windows that share 20 bytes, and a copy that is not a window.
+    #[test]
+    fn a_byte_read_for_two_copies_is_distinct_once() {
+        let runs = [(0, 100, true), (80, 150, true), (1000, 1010, false)];
+        let (bytes, distinct) = covered(&runs, |_| true);
+        assert_eq!(bytes, 180);
+        assert_eq!(distinct, 160);
+        let (bytes, distinct) = covered(&runs, |window| window);
+        assert_eq!(bytes, 170);
+        assert_eq!(distinct, 150);
+    }
+
+    /// Ranges that only touch are one span. An empty keep counts nothing.
+    #[test]
+    fn touching_ranges_are_one_span() {
+        let runs = [(0, 10, true), (10, 20, true), (30, 40, false)];
+        assert_eq!(covered(&runs, |_| true), (30, 30));
+        assert_eq!(covered(&runs, |window| window), (20, 20));
+        assert_eq!(covered(&[], |_| true), (0, 0));
     }
 }

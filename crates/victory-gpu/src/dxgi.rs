@@ -230,11 +230,32 @@ struct Mode {
 }
 const _: () = assert!(size_of::<Mode>() == 32);
 
+/// A width and height the console will list as a television mode.
+fn display_fits(w: u32, h: u32) -> bool {
+    (640..=7680).contains(&w) && (360..=4320).contains(&h)
+}
+
+/// The host's current display mode, in pixels. `None` when Windows does not
+/// say, or the numbers are not a mode a console lists.
+fn host_screen() -> Option<(u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
+    mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    // SAFETY: `mode` is a zeroed `DEVMODEW` with `dmSize` set, which is what
+    // this query writes.
+    let ok = unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode) };
+    if !ok.as_bool() {
+        return None;
+    }
+    display_fits(mode.dmPelsWidth, mode.dmPelsHeight).then_some((mode.dmPelsWidth, mode.dmPelsHeight))
+}
+
 /// The size of the display the console reports: `VICTORY_DISPLAY_MODE=WxH`
-/// if set (as a console reports the television it is plugged into: a
-/// Series X on a 1080p set lists a 1080p mode), else 3840x2160.
-/// shortcut: not yet the host display's own size by default; make it so
-/// once a title is seen to render for the mode it is given.
+/// if set, else the host's current mode (as a console reports the television
+/// it is plugged into: a Series X on a 1080p set lists a 1080p mode). A fixed
+/// 3840x2160 made the title build full-screen passes for a 4K set while the
+/// picture was 1920x1080 (run 013947, RTX 2080 SUPER: the log said 3840x2160,
+/// the card 69 ms a frame, reflections in square tiles).
 fn display_size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
@@ -243,8 +264,8 @@ fn display_size() -> (u32, u32) {
             Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
         });
         let size = match asked {
-            Some((w, h)) if (640..=7680).contains(&w) && (360..=4320).contains(&h) => (w, h),
-            _ => (3840, 2160),
+            Some((w, h)) if display_fits(w, h) => (w, h),
+            _ => host_screen().unwrap_or((3840, 2160)),
         };
         tracing::info!(width = size.0, height = size.1, "display mode reported to the title");
         size
@@ -394,5 +415,13 @@ mod tests {
             assert_eq!(enumerate(object, 1, &mut out), NOT_FOUND, "{method}");
             assert!(out.is_null(), "{method} left a stale output pointer");
         }
+    }
+
+    #[test]
+    fn a_television_mode_stays_inside_what_a_console_lists() {
+        assert!(super::display_fits(1920, 1080));
+        assert!(super::display_fits(3840, 2160));
+        assert!(!super::display_fits(320, 1080));
+        assert!(!super::display_fits(1920, 200));
     }
 }

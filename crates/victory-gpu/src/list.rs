@@ -2963,17 +2963,26 @@ mod state {
         first_instance: u32,
     ) {
         super::count_draw();
+        if !super::draw_allowed() {
+            return;
+        }
         with_state(this, |list, s| {
             s.draw(list, vertices, instances, first, first_instance)
         });
     }
     pub(super) extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
         super::count_dispatch();
+        if !super::draw_allowed() {
+            return;
+        }
         with_state(this, |list, s| s.dispatch(list, x, y, z, 0));
     }
     /// `DispatchMesh(x, y, z)` (the PC method of List6).
     pub(super) extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
         super::count_draw();
+        if !super::draw_allowed() {
+            return;
+        }
         with_state(this, |list, s| s.dispatch_mesh(list, [x, y, z]));
     }
     /// `DispatchMeshX(x, flags, indirect arguments, payload)`.
@@ -2987,6 +2996,9 @@ mod state {
         _payload: u64,
     ) {
         super::count_draw();
+        if !super::draw_allowed() {
+            return;
+        }
         if indirect != 0 {
             if let Some(list) = super::host_list(this) {
                 list.taint_queries();
@@ -3006,6 +3018,9 @@ mod state {
         first_instance: u32,
     ) {
         super::count_draw();
+        if !super::draw_allowed() {
+            return;
+        }
         with_state(this, |list, s| {
             s.draw_indexed(list, indices, instances, first, base, first_instance)
         });
@@ -3043,6 +3058,53 @@ mod state {
 fn count_draw() {
     DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     DRAWS_EVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `VICTORY_DRAW_CAP` (unset or `0`: off). After this many draws, dispatches
+/// and indirect executions in a frame, the rest are not sent to the card.
+///
+/// Run 071043 (2026-12-02), with the detail distances already at their ends
+/// (98 m, cull 16, vehicle bias 4): 18 to 20 fps, the frame 49 to 56 ms, 3,600
+/// to 4,700 draws. The only view under 33 ms on this machine was about 950
+/// draws. The cap is the trial that deletes the rest on purpose. The picture
+/// loses whatever those calls drew. Delete the line and nothing is left out.
+fn draw_cap() -> u32 {
+    static CAP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("VICTORY_DRAW_CAP")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+static DRAW_CAP_USED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DRAW_CAP_LEFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether this draw, dispatch or indirect execution is still inside the cap.
+fn draw_allowed() -> bool {
+    let cap = draw_cap();
+    if cap == 0 {
+        return true;
+    }
+    let n = DRAW_CAP_USED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n < cap {
+        return true;
+    }
+    DRAW_CAP_LEFT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    false
+}
+
+/// A present starts the next frame's count. Called once a frame.
+pub(crate) fn draw_cap_frame() {
+    if draw_cap() != 0 {
+        DRAW_CAP_USED.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Calls left out since the last read.
+pub(crate) fn take_draw_cap() -> u64 {
+    DRAW_CAP_LEFT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Every draw recorded since the start (the warm-up start watches it).
@@ -3107,7 +3169,7 @@ extern "system" fn execute_indirect(
     count_offset: u64,
 ) {
     count_draw();
-    if max == 0 {
+    if max == 0 || !draw_allowed() {
         return;
     }
     let Some((stride, args)) = crate::signature::layout(signature) else {

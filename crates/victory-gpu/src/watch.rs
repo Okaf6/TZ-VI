@@ -2173,6 +2173,34 @@ impl Drop for ViewTest {
     }
 }
 
+#[cfg(test)]
+mod view_cache_tests {
+    use super::{forget_views, remember_view, view_cached};
+
+    /// A large mapping is remembered, and a free of any byte of it drops it.
+    /// A range that runs past the mapping is not answered from the cache.
+    #[test]
+    fn a_large_mapping_is_remembered_until_it_is_freed() {
+        let base = 0x7f00_0000_0000usize;
+        let end = base + (2 << 20);
+        remember_view(base, end);
+        assert!(view_cached(base, end));
+        assert!(view_cached(base + 4096, end));
+        assert!(!view_cached(base, end + 1));
+        forget_views(base + 4096, 1);
+        assert!(!view_cached(base, end));
+    }
+
+    /// Mappings under a megabyte are not kept: the tests' views, and a query
+    /// of them does not walk a heap.
+    #[test]
+    fn a_small_mapping_is_not_remembered() {
+        let base = 0x7e00_0000_0000usize;
+        remember_view(base, base + (64 << 10));
+        assert!(!view_cached(base, base + (64 << 10)));
+    }
+}
+
 /// Diagnostics, since the last line: write faults opened under the lock,
 /// nanoseconds waiting for it, nanoseconds holding it; opened without it,
 /// nanoseconds of that; and those that went the locked way after all.
@@ -2882,9 +2910,30 @@ thread_local! {
 }
 
 /// How long a block the title writes again and again is left open
-/// (`VICTORY_GUARD_HOT=<milliseconds>`; off unless given, 50 when only
-/// `VICTORY_AB` names it, which turns it on and off): a block that a write
-/// fault opens within that time after its last rest ended rests that long.
+/// (`VICTORY_GUARD_HOT=<milliseconds>`; off unless given; 200 when `VICTORY_AB`
+/// names it, which turns it on and off): a block that a write fault opens
+/// within that time after its last rest ended rests that long.
+///
+/// On by default at 200 ms for one build (2026-12-02), and taken back: in play
+/// the refreshes went from 14 to 19 ms a frame to 26 to 30 and the submitting
+/// thread from 42 to 50 to 63 to 65 ms (release run 232042), the copies of
+/// resting blocks costing more than the protections saved. What the test below
+/// measured stays true of the protections alone. Most of the blocks the guards
+/// make read-only are written once a frame, and a frame of the title took 50
+/// to 60 ms on an RTX 2080 SUPER: at 50 ms a block was often guarded again
+/// before its next write. Measured (`faults_of_blocks_written_again_and_again`,
+/// a view of 16 blocks asked about every 3 ms with the 3 ms rest): written once
+/// every 50 ms, 464 of 480 writes faulted with no keep, 320 with 50 ms, 112 with
+/// 200 ms; written every millisecond, 1,013 of 4,224, and 128 with 50 ms. Each
+/// fault is a change of protection on the title's thread and each guarding one
+/// on ours, and the kernel makes the changes one at a time (it takes the
+/// process's address space for each), so the refreshes guarding 530 to 600
+/// blocks a frame in a busy street waited 13 to 35 ms a frame for one another.
+/// A block that rests is copied at every refresh that takes it instead. Nothing
+/// is missed: `no_write_to_hot_views_is_lost_between_askers` runs the askers
+/// and writers with this keep and the 3 ms rest (20 runs of 20 passed). Under
+/// Proton it was tried with `VICTORY_FAULT_UNLOCKED=1` and the title died
+/// (`docs/linux-proton.md`); on Windows it ran without that.
 ///
 /// Nearly every block a frame makes read-only is written again and faults:
 /// 321 to 1,017 blocks made read-only and 323 to 331 guard faults a frame
@@ -2903,12 +2952,17 @@ fn hot() -> Option<std::time::Duration> {
     {
         static HOT: std::sync::OnceLock<(std::time::Duration, Option<u32>)> = std::sync::OnceLock::new();
         let &(keep, _bit) = HOT.get_or_init(|| {
-            let ms = std::env::var("VICTORY_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|ms| *ms > 0.0);
+            // Off unless given: at 200 ms by default (2026-12-02) the refreshes went from 14 to 19
+            // ms a frame to 26 to 30 and the submitting thread from 42 to 50 ms to 63 to 65 in play
+            // (release run 232042, RTX 2080 SUPER): a resting block of the title's busiest memory is
+            // copied at every refresh, which cost more than the protections it saved.
+            const DEFAULT_MS: f64 = 0.0;
+            let ms = std::env::var("VICTORY_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok()).map(|ms| ms.max(0.0));
             #[cfg(any(feature = "diagnostics", feature = "ab"))]
             let bit = crate::ab::bit("VICTORY_GUARD_HOT");
             #[cfg(not(any(feature = "diagnostics", feature = "ab")))]
             let bit = None;
-            let ms = ms.or(bit.map(|_| 50.0)).unwrap_or(0.0);
+            let ms = if bit.is_some() { 200.0 } else { ms.unwrap_or(DEFAULT_MS) };
             (std::time::Duration::from_secs_f64(ms.min(1e6) / 1000.0), bit)
         });
         #[cfg(any(feature = "diagnostics", feature = "ab"))]
@@ -3417,10 +3471,61 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
 /// refresh, around its unmapped pages (run 54: 300 such ranges, 570 MB
 /// copied a frame for them, 255 copies a frame reading around holes).
 /// `VICTORY_GUARD_HOLES=0` looks at the first address only, as before.
+/// A mapped region this large is remembered ([`remember_view`]). Smaller
+/// ones are what the tests guard, and a query of them is cheap.
+const VIEW_CACHE_MIN: usize = 1 << 20;
+
+/// Mapped view regions already recognised, `start -> end`. A refresh of the
+/// title's 174 MB heap asks again after any write to its first block, and
+/// that ask was a `VirtualQuery` of the whole mapping: 0.6 ms, and the heap
+/// was refreshed about 12 times a frame (the street, 2026-12-01, run
+/// 212905).
+static VIEWS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+
+/// Whether `[start, end)` lies inside a mapping [`remember_view`] kept.
+fn view_cached(start: usize, end: usize) -> bool {
+    if start >= end {
+        return false;
+    }
+    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    views.range(..=start).next_back().is_some_and(|(_, &to)| to >= end)
+}
+
+/// `[base, end)` is one mapped view. Regions that overlap it become one.
+fn remember_view(base: usize, end: usize) {
+    if end.saturating_sub(base) < VIEW_CACHE_MIN {
+        return;
+    }
+    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let hit: Vec<(usize, usize)> =
+        views.range(..end).filter(|&(&_from, &to)| to > base).map(|(&from, &to)| (from, to)).collect();
+    let (mut from, mut to) = (base, end);
+    for (old_from, old_to) in hit {
+        views.remove(&old_from);
+        from = from.min(old_from);
+        to = to.max(old_to);
+    }
+    views.insert(from, to);
+}
+
+/// Drops remembered mappings that meet `[at, at + len)` (`len` 0: the one
+/// holding `at`).
+fn forget_views(at: usize, len: usize) {
+    let end = if len == 0 { at.saturating_add(1) } else { at.saturating_add(len) };
+    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let hit: Vec<usize> = views.range(..end).filter(|&(&_from, &to)| to > at).map(|(&from, _)| from).collect();
+    for from in hit {
+        views.remove(&from);
+    }
+}
+
 fn is_view(start: usize, end: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
+    if view_cached(start, end) {
+        return true;
+    }
     static HOLES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let holes = *HOLES.get_or_init(|| std::env::var_os("VICTORY_GUARD_HOLES").is_none_or(|v| v != "0"));
     let mut at = start;
@@ -3433,6 +3538,8 @@ fn is_view(start: usize, end: usize) -> bool {
             return false;
         }
         if info.Type == MEM_MAPPED {
+            let base = info.BaseAddress as usize;
+            remember_view(base, base.saturating_add(info.RegionSize));
             return true;
         }
         // Committed memory that is no view (the title's heaps, ours), or
@@ -4275,6 +4382,7 @@ pub fn title_memory_reading_of_now(at: usize, len: usize) -> Option<Reading> {
 /// neither guarded nor writable) and a kernel read into it fail, so the
 /// write access is given back.
 pub fn title_memory_remapped(at: usize, len: usize) {
+    forget_views(at, len);
     crate::texback::remapped(at, len);
     open(&mut title_memory_changed(at, len), at, at.saturating_add(len));
 }
@@ -4295,6 +4403,7 @@ pub fn title_memory_notes_gathered<R>(f: impl FnOnce() -> R) -> R {
 /// before the unmapping would leave the address guarded, clean and known by
 /// its bits ([`PUBLISHED`]) with no view behind it.
 pub fn title_memory_unmapping(at: usize, len: usize) {
+    forget_views(at, len);
     crate::texback::remapped(at, len);
     #[cfg(windows)]
     crate::hwrt::title_memory_freed(at, len);
@@ -4322,6 +4431,7 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    forget_views(at, len);
     let ro_len = if len != 0 {
         len
     } else if crate::shadow::has_gpu_readonly_from(at) {
@@ -4721,8 +4831,52 @@ pub(crate) fn install() {
     });
 }
 
+/// Whether a fault asks Windows about its one page before it asks about the
+/// region around it (`VICTORY_PAGE_ASK=0`: the region only, as before).
+///
+/// `VirtualQuery` answers for the whole run of pages around an address that
+/// are alike and walks to the end of it to say how long it is, with the
+/// address space held against every change of protection meanwhile; a title
+/// thread whose write faulted on a block another thread had just opened asks
+/// so ([`writable`]). `QueryWorkingSetEx` says what one page is and walks
+/// nothing. (From ProjectLeonida/mandy `LEONIDA_PAGE_ASK`, after
+/// KyleS98/VIctory-Neo 0fb1e38; GPL-3.0.)
+fn page_ask() -> bool {
+    crate::toggled!("VICTORY_PAGE_ASK")
+}
+
+/// What Windows says of the one page `at` lies in, where it has that page in
+/// memory: its protection. `None`: the page is not in memory (never touched,
+/// trimmed, reserved, free), or Windows would not say; the region says then.
+fn page_protection(at: usize) -> Option<u32> {
+    use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain data, the address asked about in it.
+    let mut info: PSAPI_WORKING_SET_EX_INFORMATION = unsafe { std::mem::zeroed() };
+    info.VirtualAddress = at as *mut _;
+    // SAFETY: our own process; one record of that size.
+    let ok = unsafe {
+        K32QueryWorkingSetEx(GetCurrentProcess(), std::ptr::from_mut(&mut info).cast(), size_of_val(&info) as u32)
+    } != 0;
+    // SAFETY: every form of the answer is these bits.
+    let flags = unsafe { info.VirtualAttributes.Flags };
+    // Bit 0: the page is in memory; then bits 4 to 14 are its protection.
+    (ok && flags & 1 != 0).then_some(((flags >> 4) & 0x7ff) as u32)
+}
+
 /// Whether `at` is committed read-write memory now.
 fn writable(at: usize) -> bool {
+    use windows_sys::Win32::System::Memory::PAGE_READWRITE;
+    if page_ask()
+        && let Some(protection) = page_protection(at)
+    {
+        return protection == PAGE_READWRITE;
+    }
+    writable_region(at)
+}
+
+/// [`writable`], by the region `at` lies in.
+fn writable_region(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
     };
@@ -6070,6 +6224,56 @@ mod tests {
         drop_views(section, &[one, two], BLOCK);
     }
 
+    /// A measurement, not a check: how many writes fault (each after a change of protection)
+    /// when one thread writes every block of a view every millisecond and another asks about
+    /// it every 3 ms with the guards' 3 ms rest, as the title and the refreshes of its heap do,
+    /// with no [`hot`] keep and with 50 ms. Prints both.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn faults_of_blocks_written_again_and_again() {
+        let _one = crate::watch::one_view_test();
+        const BLOCKS: usize = 16;
+        let (section, one, two) = two_views(BLOCKS * BLOCK);
+        // (every block each millisecond, and once a frame of 50 ms as the title writes most)
+        for (keep, every) in [(0u64, 1u64), (50, 1), (0, 50), (50, 50), (200, 50)] {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let (faults, writes_done, asks) = std::thread::scope(|s| {
+                let asker = s.spawn(|| {
+                    REST_IN_TEST.set(std::time::Duration::from_millis(3));
+                    let mut asks = 0u64;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = writes(one, one + BLOCKS * BLOCK, true);
+                        asks += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(3));
+                    }
+                    asks
+                });
+                let writer = s.spawn(|| {
+                    HOT_IN_TEST.set(std::time::Duration::from_millis(keep));
+                    let (mut faults, mut done) = (0u64, 0u64);
+                    let began = std::time::Instant::now();
+                    while began.elapsed() < std::time::Duration::from_millis(if every > 1 { 1500 } else { 400 }) {
+                        for block in 0..BLOCKS {
+                            let at = two + block * BLOCK + 8;
+                            faults += u64::from(!writable(at));
+                            // SAFETY: a view of the section, opened by the handler.
+                            unsafe { (at as *mut u64).write_volatile(done) };
+                            done += 1;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(every));
+                    }
+                    HOT_IN_TEST.set(std::time::Duration::ZERO);
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    (faults, done)
+                });
+                let (faults, done) = writer.join().unwrap();
+                (faults, done, asker.join().unwrap())
+            });
+            println!("keep {keep} ms, written every {every} ms: {faults} of {writes_done} writes faulted, {asks} askings");
+        }
+        drop_views(section, &[one, two], BLOCKS * BLOCK);
+    }
+
     /// What is put in beside a guard is told at every view, once, and the
     /// block stays read-only; until it has had its share.
     #[test]
@@ -6760,15 +6964,15 @@ mod many_askers_tests {
     #[test]
     fn no_write_to_views_is_lost_between_askers() {
         let _one = crate::watch::one_view_test();
-        writes_to_views_are_not_lost::<1>(0, 0);
+        writes_to_views_are_not_lost::<1>(0, 0, 0);
     }
 
     /// The same with blocks that rest after a write ([`super::rest`]).
     #[test]
     fn no_write_to_resting_views_is_lost_between_askers() {
         let _one = crate::watch::one_view_test();
-        writes_to_views_are_not_lost::<1>(50, 0);
-        writes_to_views_are_not_lost::<3>(50, 0);
+        writes_to_views_are_not_lost::<1>(50, 0, 0);
+        writes_to_views_are_not_lost::<3>(50, 0, 0);
     }
 
     /// The same of pages shown at three addresses, each of which has copies
@@ -6779,7 +6983,7 @@ mod many_askers_tests {
     #[test]
     fn no_write_through_another_view_is_lost_between_askers() {
         let _one = crate::watch::one_view_test();
-        writes_to_views_are_not_lost::<3>(0, 0);
+        writes_to_views_are_not_lost::<3>(0, 0, 0);
     }
 
     /// The same with write faults that take no lock (`VICTORY_FAULT_UNLOCKED`):
@@ -6790,16 +6994,32 @@ mod many_askers_tests {
         let _one = crate::watch::one_view_test();
         const ALL: u32 = u32::MAX;
         const HALF: u32 = 0x5555_5555;
-        writes_to_views_are_not_lost::<1>(0, ALL);
-        writes_to_views_are_not_lost::<3>(0, ALL);
-        writes_to_views_are_not_lost::<3>(0, HALF);
-        writes_to_views_are_not_lost::<1>(50, HALF);
-        writes_to_views_are_not_lost::<3>(50, ALL);
+        writes_to_views_are_not_lost::<1>(0, ALL, 0);
+        writes_to_views_are_not_lost::<3>(0, ALL, 0);
+        writes_to_views_are_not_lost::<3>(0, HALF, 0);
+        writes_to_views_are_not_lost::<1>(50, HALF, 0);
+        writes_to_views_are_not_lost::<3>(50, ALL, 0);
+    }
+
+    /// The same with the guards as the game runs them: the 3 ms rest and blocks written again
+    /// and again kept open ([`hot`], 200 ms), faults with and without the lock, one view and
+    /// three.
+    #[test]
+    fn no_write_to_hot_views_is_lost_between_askers() {
+        let _one = crate::watch::one_view_test();
+        const ALL: u32 = u32::MAX;
+        const HALF: u32 = 0x5555_5555;
+        writes_to_views_are_not_lost::<1>(3000, ALL, 200);
+        writes_to_views_are_not_lost::<3>(3000, ALL, 200);
+        writes_to_views_are_not_lost::<1>(3000, HALF, 200);
+        writes_to_views_are_not_lost::<3>(3000, HALF, 200);
+        writes_to_views_are_not_lost::<3>(0, ALL, 200);
     }
 
     /// `unlocked`: a bit for each writing thread whose faults take no lock;
     /// the one that maps a view and writes it has the top bit.
-    fn writes_to_views_are_not_lost<const VIEWS: usize>(rest: u64, unlocked: u32) {
+    fn writes_to_views_are_not_lost<const VIEWS: usize>(rest: u64, unlocked: u32, hot: u64) {
+        let hot = std::time::Duration::from_millis(hot);
         let rest = std::time::Duration::from_micros(rest);
         const PAGES: usize = 12;
         const THREADS: usize = 8;
@@ -6830,6 +7050,7 @@ mod many_askers_tests {
             if VIEWS > 1 {
                 s.spawn(move || {
                     super::REST_IN_TEST.set(rest);
+                    super::HOT_IN_TEST.set(hot);
                     super::UNLOCKED_IN_TEST.set(unlocked >> 31 != 0);
                     let mut last = [0u64; VIEWS];
                     for round in 0..300usize {
@@ -6861,6 +7082,7 @@ mod many_askers_tests {
                 let (by_bits, past, title_beside) = (&by_bits, &past, &title_beside);
                 s.spawn(move || {
                     super::REST_IN_TEST.set(rest);
+                    super::HOT_IN_TEST.set(hot);
                     super::UNLOCKED_IN_TEST.set(unlocked >> t & 1 != 0);
                     let mut last = [[0u64; PAGES]; VIEWS];
                     let mut seed = t as u64 * 7919 + 1;
@@ -6942,7 +7164,9 @@ mod many_askers_tests {
                 });
             }
         });
-        assert!(by_bits.into_inner() > 0, "the bits answered none");
+        // (With blocks kept open as they are written again and again, none is clean for long
+        // enough to be published: the bits may answer none, and that is no write lost.)
+        assert!(by_bits.into_inner() > 0 || !hot.is_zero(), "the bits answered none");
         assert!(past.into_inner() > 0, "nothing was put past the guards");
         assert!(title_beside.into_inner() > 0, "nothing of the title's was put in beside the guards");
         // (The view stays: at its address other tests' memory would be told

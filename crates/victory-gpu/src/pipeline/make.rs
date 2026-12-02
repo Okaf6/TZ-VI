@@ -93,6 +93,56 @@ fn named(shaders: &[Arc<Shader>], name: &[u8]) -> bool {
         .any(|s| s.stage == "compute" && s.container.windows(name.len()).any(|w| w == name))
 }
 
+/// Whole kinds of the title's passes left out for frame rate, each on its own settings line
+/// (`=1` cuts it; deleted or `0` runs it again), so they can be put back one at a time to see
+/// what each costs. Matched by the program names in the shaders' containers, in any stage:
+/// a kind has many pipelines (every shadow caster's), which a list of hashes would miss.
+/// The same on every card and setting. What each leaves on screen, from the names (12-02,
+/// not yet seen in play):
+/// - `VICTORY_CUT_SHADOWS`: the sun's cascade shadow maps are not drawn or applied (no
+///   sun shadows, or stale ones). In run 16588 the passes named here were about 3 ms of the
+///   largest alone; every shadow caster's draw goes with them.
+/// - `VICTORY_CUT_GI`: the screen probes and final gather (bounced light, reflective
+///   caustics): flatter or darker light, maybe a colour cast (see `VICTORY_ACTIVATE_RAYS`).
+/// - `VICTORY_CUT_VOLUMES`: clouds' scattering and the raymarched volumes and local lights.
+/// - `VICTORY_CUT_FOLIAGE`: trees, bushes and grass props are not drawn (they still collide).
+/// - `VICTORY_CUT_GATHER`: the classified light gathers (2 to 2.3 ms each in run 050349);
+///   the riskiest: they may be the main lighting, and the picture may go dark.
+const CUTS: [(&str, &str, &[&[u8]]); 5] = [
+    ("VICTORY_CUT_SHADOWS", "cut by VICTORY_CUT_SHADOWS", &[b"CascadeShadows", b"ShadowRenderTiledCascades"]),
+    ("VICTORY_CUT_GI", "cut by VICTORY_CUT_GI", &[b"CS_ScreenProbes", b"CS_FinalGather"]),
+    ("VICTORY_CUT_VOLUMES", "cut by VICTORY_CUT_VOLUMES", &[b"CS_Cloud", b"Raymarch"]),
+    ("VICTORY_CUT_FOLIAGE", "cut by VICTORY_CUT_FOLIAGE", &[b"PropFoliage"]),
+    ("VICTORY_CUT_GATHER", "cut by VICTORY_CUT_GATHER", &[b"CS_Gather_Classified"]),
+];
+
+/// Which of [`CUTS`] this run asked for, read once.
+fn cuts_asked() -> &'static [bool; CUTS.len()] {
+    static ASKED: OnceLock<[bool; CUTS.len()]> = OnceLock::new();
+    ASKED.get_or_init(|| {
+        let asked = CUTS.map(|(var, ..)| std::env::var_os(var).is_some_and(|v| v == "1"));
+        let on: Vec<&str> = CUTS.iter().zip(asked).filter(|(_, on)| *on).map(|((var, ..), _)| *var).collect();
+        if !on.is_empty() {
+            tracing::info!("passes cut for frame rate: {}", on.join(", "));
+        }
+        asked
+    })
+}
+
+/// The cut that leaves out a pipeline of `shaders`, if one was asked for ([`CUTS`]).
+fn cut(shaders: &[Arc<Shader>]) -> Option<&'static str> {
+    cut_with(shaders, cuts_asked())
+}
+
+fn cut_with(shaders: &[Arc<Shader>], asked: &[bool; CUTS.len()]) -> Option<&'static str> {
+    CUTS.iter().zip(asked).filter(|(_, on)| **on).find_map(|((_, why, names), _)| {
+        shaders
+            .iter()
+            .any(|s| names.iter().any(|name| s.container.windows(name.len()).any(|w| w == *name)))
+            .then_some(*why)
+    })
+}
+
 /// The compute programs that take 7 to 30 s each to make on a cold cache,
 /// before the slow list knows any of them ([`compute_first`]).
 fn long_compute(shaders: &[Arc<Shader>]) -> bool {
@@ -258,6 +308,9 @@ fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static s
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in VICTORY_LEAVE_OUT, left out");
     }
+    if let Some(why) = cut(shaders) {
+        return Some(why);
+    }
     if water_light_left_out(shaders) {
         return Some("the water's tiled light on a host of 32-lane waves (dark blocks; VICTORY_WATER_LIGHT=1 runs it), left out");
     }
@@ -290,7 +343,61 @@ fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static s
     if let Some(reason) = dead_rt_left_out(shaders, dead_rt) {
         return Some(reason);
     }
+    if let Some(reason) = ray_shadows_left_out(shaders) {
+        return Some(reason);
+    }
     None
+}
+
+/// Ray-traced shadow traces and the planar-reflection trace. With the structure
+/// builder off every one of their rays misses, and the miss is what the picture
+/// shows: white specks on walls and clothes, a noisy blob where a shadow should
+/// be, and a black lace on a shiny surface (the user's pictures, 2026-12-02,
+/// after the reflection stand-in). The sun's raster cascades (`CS_ShadowRender*`)
+/// are not these names and stay. A fallback variant stays too. `VICTORY_RT_SHADOW_TRACES=1`
+/// runs them again. The same on every card and setting.
+const RAY_SHADOW_TRACES: &[&[u8]] = &[
+    b"CS_RaytraceShadows",
+    b"CS_RTShadowTrace",
+    b"CS_RTDistantShadowTrace",
+    b"CS_RTDistantLODLightShadow",
+    b"CS_LaserLightShadowRaytracing",
+    b"CS_TraceShadowRays",
+    b"CS_IrradianceCache_ShadowTrace",
+    b"CS_GenerateShadowMasks_Raytraced",
+    b"CS_PPR_Raytrace_",
+];
+
+fn ray_shadow_trace(container: &[u8]) -> bool {
+    if container.windows(b"Fallback".len()).any(|w| w == b"Fallback") {
+        return false;
+    }
+    RAY_SHADOW_TRACES.iter().any(|name| container.windows(name.len()).any(|w| w == *name))
+}
+
+fn ray_shadows_kept() -> bool {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    *KEEP.get_or_init(|| {
+        let builder = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1")
+            || crate::hwrt::requested();
+        let asked = std::env::var_os("VICTORY_RT_SHADOW_TRACES").is_some_and(|v| v == "1");
+        if !builder && !asked {
+            tracing::info!(
+                "ray-traced shadows and planar reflections left out while the structure builder is off (VICTORY_RT_SHADOW_TRACES=1 runs them)"
+            );
+        }
+        builder || asked
+    })
+}
+
+fn ray_shadows_left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
+    if ray_shadows_kept() {
+        return None;
+    }
+    shaders
+        .iter()
+        .any(|s| s.stage == "compute" && ray_shadow_trace(&s.container))
+        .then_some("ray-traced shadow or planar reflection without a structure, left out")
 }
 
 /// Confirmed first-scene producers. Prepare these at creation even on a cold
@@ -2679,6 +2786,24 @@ mod tests {
     }
 
     #[test]
+    fn ray_shadow_traces_are_the_miss_writers_and_not_the_raster_or_the_fallback() {
+        assert!(ray_shadow_trace(b"..\0CS_RaytraceShadows_Mixed_22f3acbc_Wrapped\0.."));
+        assert!(ray_shadow_trace(b"..\0CS_RTShadowTrace32HQ_TiledFarOnly_878e50eb_Wrapped\0.."));
+        assert!(ray_shadow_trace(b"..\0CS_RTDistantShadowTrace32_Tiled_d6296256_Wrapped\0.."));
+        assert!(ray_shadow_trace(b"..\0CS_TraceShadowRays_Checkerboard_c568be8a_Wrapped\0.."));
+        assert!(ray_shadow_trace(b"..\0CS_GenerateShadowMasks_RaytracedCheckerboard_fdb70279_Wrapped\0.."));
+        assert!(ray_shadow_trace(b"..\0CS_PPR_Raytrace_20903719_Wrapped\0.."));
+        assert!(ray_shadow_trace(b"..\0CS_LaserLightShadowRaytracing_c3ab3042_Wrapped\0.."));
+        assert!(ray_shadow_trace(b"..\0CS_IrradianceCache_ShadowTrace_ad5ad774_Wrapped\0.."));
+        assert!(!ray_shadow_trace(b"..\0CS_LaserLightShadowRaytracingFallback_c3ab3042_Wrapped\0.."));
+        assert!(!ray_shadow_trace(b"..\0CS_PPR_RaytraceFallback_8c1d6235_Wrapped\0.."));
+        assert!(!ray_shadow_trace(b"..\0CS_ShadowRenderTiledCascades_9945271c_Wrapped\0.."));
+        assert!(!ray_shadow_trace(b"..\0CS_GenerateShadowMasks_13d14336_Wrapped\0.."));
+        assert!(!ray_shadow_trace(b"..\0CS_DenoiseShadowMask_113e2add_Wrapped\0.."));
+        assert!(!ray_shadow_trace(b"..\0CS_RayMiss_de6b91a6_Wrapped\0.."));
+    }
+
+    #[test]
     fn dead_rt_policy_is_opt_in_independent_and_blocked_when_builder_is_on() {
         use std::ffi::OsStr;
         let s = OsStr::new;
@@ -2725,6 +2850,33 @@ mod tests {
                 skip_gather_copy: false,
             }
         );
+    }
+
+    #[test]
+    fn a_cut_leaves_out_its_kind_in_any_stage_and_only_when_asked() {
+        let shader = |stage: &'static str, name: &[u8]| {
+            Arc::new(Shader {
+                stage,
+                hash: "1122334455667788".to_owned(),
+                container: name.to_vec(),
+                ambient: None,
+                mirror: None,
+                translated: OnceLock::from(None),
+                masked: false,
+                masked_twin: OnceLock::new(),
+            })
+        };
+        let caster = vec![shader("mesh", b"..MS_VS_CascadeShadows_drawskinned.."), shader("pixel", b"PS_x")];
+        let car = vec![shader("mesh", b"SR_VS_TransformSkinD_NoDeform"), shader("pixel", b"PS_VehicleLiveryOn")];
+        let none = [false; CUTS.len()];
+        let mut shadows = none;
+        shadows[0] = true;
+        assert_eq!(cut_with(&caster, &none), None);
+        assert_eq!(cut_with(&caster, &shadows), Some("cut by VICTORY_CUT_SHADOWS"));
+        assert_eq!(cut_with(&car, &[true; CUTS.len()]), None);
+        let mut foliage = none;
+        foliage[3] = true;
+        assert_eq!(cut_with(&[shader("mesh", b"MS_VS_PropFoliageDeferred")], &foliage), Some("cut by VICTORY_CUT_FOLIAGE"));
     }
 
     #[test]

@@ -4329,6 +4329,7 @@ impl State {
         // Textures made from their small levels this pass for want of room
         // (`resource::make_small`), at most `SMALL_PER_PASS`.
         let mut small_made = 0u32;
+        crate::resource::small_pass_begins();
         let baking = crate::texture::BAKING.get();
         let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         let frame_pass = !required && !baking && sync.is_none();
@@ -4748,6 +4749,21 @@ impl State {
                             }
                         }
                     }
+                    // Or whole into the free part of the texture blocks the card
+                    // already holds (`resource::free_part_takes`): Windows charges
+                    // those blocks whole, so a copy cut there takes no more of the
+                    // card. Before, a texture went to the PC's memory whenever the
+                    // card stood past the line, which counts all of the card (the
+                    // windows, targets, DLSS), not only textures: from the first
+                    // minute on. Run 040403 (2026-12-02, Series S street): 16,507
+                    // textures (1.1 GB) in the PC's memory, read over the bus at
+                    // every pixel, beside 517 MB free in the card's own blocks.
+                    let mut into_free = false;
+                    if !first_upload && visible && placed_len > 1 && rest(6, || crate::resource::free_part_takes(placed_len)) {
+                        first_upload = true;
+                        into_free = true;
+                        crate::resource::INTO_FREE_PART.fetch_add(1, Ordering::Relaxed);
+                    }
                     // Not admitted whole: the texture is made from its small
                     // levels instead of waiting (`resource::make_small`), so
                     // its slot shows it, blurred, not the neutral texture or
@@ -4807,7 +4823,7 @@ impl State {
                         }
                         continue;
                     }
-                    let n = if first_upload { HEAP_TEXTURES_FIRST_FULL.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+                    let n = if first_upload && !into_free { HEAP_TEXTURES_FIRST_FULL.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
                     if n == 1 || n > 0 && n.is_multiple_of(250) {
                         tracing::info!(
                             so_far = n,
@@ -5264,11 +5280,15 @@ impl State {
     /// ray-tracing structures nearly every ray the screen-space march does not resolve reaches it,
     /// and it gives each the sky's light: on floors seen at a grazing angle, a white grain the
     /// title's denoiser cannot smooth (play session 2026-11-27, the house's parquet). Left out,
-    /// those rays keep what the screen-space passes found. Water's are kept: without them its
-    /// reflections hold earlier frames' bytes.
+    /// those rays keep what the trace wrote, a grain on glass, metal and mirrors (the user's
+    /// pictures, 2026-12-02, ray tracing off). With the reflection stand-in on
+    /// (`VICTORY_AMBIENT_SPECULAR`) the program runs and the stand-in replaces that sky at once,
+    /// before the screen-space resolve writes the hits it found. Water's are kept either way:
+    /// without them its reflections hold earlier frames' bytes.
     fn sky_miss_left_out(&self, p: &HostPipeline) -> bool {
         static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         !*KEEP.get_or_init(|| crate::switch::on("VICTORY_RAYMISS_KEEP"))
+            && !crate::ambient::on(crate::ambient::Role::Miss)
             && p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
             && matches!(self.miss_layer(p), crate::ambient::MISS_OPAQUE | crate::ambient::MISS_ALPHA)
     }

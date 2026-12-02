@@ -6,7 +6,8 @@
 //! logs info and above whatever the filter asks for.
 //!
 //! `VICTORY_LOG_FILE=<path>`: every line is added to that file too, without
-//! colours (`victory play` names one for each start).
+//! colours (`victory play` names one for each start). Then every line also
+//! goes to `victory scope`'s live feed ([`crate::scope`]).
 //!
 //! Lines are written by a thread of their own: the thread that logs only
 //! hands its formatted line over. Written where they were logged, every line
@@ -90,6 +91,51 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Queued {
     }
 }
 
+/// A formatted line for the scope's feed ([`crate::scope`]), noted when the
+/// layer is done writing it.
+struct ScopeLine(Vec<u8>);
+
+impl Write for ScopeLine {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for ScopeLine {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            crate::scope::note(&String::from_utf8_lossy(&self.0));
+        }
+    }
+}
+
+struct ToScope;
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ToScope {
+    type Writer = ScopeLine;
+    fn make_writer(&'a self) -> ScopeLine {
+        ScopeLine(Vec::with_capacity(256))
+    }
+}
+
+/// The scope's layer, when the log goes to a file and the feed started.
+macro_rules! scope_layer {
+    ($has_file:expr) => {
+        ($has_file && crate::scope::start()).then(|| {
+            tracing_subscriber::fmt::layer()
+                .with_target(true)
+                .with_level(false)
+                .without_time()
+                .with_ansi(false)
+                .with_writer(ToScope)
+        })
+    };
+}
+
 /// The writing thread: lines in the order they were handed over, to the
 /// console and the file; a note of lines dropped, when there were some.
 fn write_lines(lines: Receiver<(To, Vec<u8>)>, mut file: Option<std::fs::File>) {
@@ -162,6 +208,7 @@ pub fn init(default_level: &str) {
                 .with(filter)
                 .with(tracing_subscriber::fmt::layer().with_target(true).with_writer(Queued { to: To::Console, queue }))
                 .with(file_layer)
+                .with(scope_layer!(has_file))
                 .try_init();
             return;
         }
@@ -176,6 +223,7 @@ pub fn init(default_level: &str) {
 
 /// Lines written where they are logged (`VICTORY_LOG_SYNC=1`), as before.
 fn init_sync(filter: EnvFilter, file: Option<std::fs::File>) {
+    let scope = scope_layer!(file.is_some());
     let file = file.map(|file| {
         tracing_subscriber::fmt::layer()
             .with_target(true)
@@ -187,5 +235,6 @@ fn init_sync(filter: EnvFilter, file: Option<std::fs::File>) {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_target(true).with_writer(std::io::stderr))
         .with(file)
+        .with(scope)
         .try_init();
 }

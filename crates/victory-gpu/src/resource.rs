@@ -1996,7 +1996,13 @@ pub(crate) fn make_small(this: This, card_room: bool) -> bool {
         return why(2);
     }
     // (A small copy is the card's: not past 97 hundredths of its budget, `small_room`.)
-    if !card_room {
+    // Past it, a small copy is still made while the copies this pass promised fit in
+    // the free part of the texture blocks (`free_part_takes`): it needs no new block,
+    // so no more of the card. Refused there too, the slot waited, shown neutral: at
+    // the standard (Series X, 4K output, run 233843, 2026-12-02) the card stood at
+    // 7.5 GB of 7.1 with 442 MB free in the blocks, the PC copies were refused for
+    // commit (`pc_room_with`), and new textures showed white.
+    if !card_room && !free_part_takes(small_copy_most()) {
         return why(8);
     }
     let base = small_base(&r.desc, small_copy_most());
@@ -2122,6 +2128,311 @@ fn remade_due(r: &Resource) {
     crate::descriptor::host::remapped(r.data() as usize, 1);
 }
 
+/// Windows still want `left` bytes on the card, and putting them there would
+/// pass 97 % of `budget` at the current `used`. A 64 MB texture block is not
+/// given back until it is empty, so the card stays on that line while the
+/// free bytes are holes (run 020157: 1,268 MB of windows on the card of
+/// 2,670, the card 59 ms and full, 4 GB of windows still in the PC's memory).
+#[cfg(any(windows, test))]
+fn card_blocks_windows(budget: u64, used: u64, left: u64) -> bool {
+    budget > 0 && left > 0 && used.saturating_add(left) > budget / 100 * 97
+}
+
+/// A texture block can leave the card only when nothing in it is stuck and
+/// at least 8 MB can move. One texture the card drew pins the whole block:
+/// Windows charges it until it is empty (run 011138). How lately the copies
+/// were asked for is not a veto. `host.used` is stamped whenever a copy is
+/// asked for, and run 022717 let four untouched blocks go and then no other.
+/// Textures of blocks that left the card as small copies in the PC's memory
+/// ([`pack_sparse_blocks`], [`small_pc_room_for`]), since the start.
+#[cfg(windows)]
+pub(crate) static PACKED_SMALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Blocks (pool, index) that [`pack_sparse_blocks`] emptied of their textures,
+/// for [`left_blocks_line`].
+#[cfg(windows)]
+static LEFT_BLOCKS: std::sync::Mutex<Vec<(u8, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Host copies made in the PC's memory since the start (the copies
+/// [`pack_sparse_blocks`] and [`make_small`] mark are made at a later pass).
+#[cfg(windows)]
+static PC_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Every 5 s, while any block has left: whether the blocks [`pack_sparse_blocks`]
+/// emptied are given back. Run 031700 (2026-12-02, RTX 2080 SUPER, Series S 720 to
+/// 1080): four blocks left at 03:17:59 (4,096 textures, 256 MB), and two minutes
+/// later the pool still had 38 blocks and had given none back, though past the
+/// card's budget it keeps two empty ones at most; the copies in the PC's memory
+/// fell from 428 to 323 MB meanwhile. So the old copies still held their pieces,
+/// or the new ones were never made. This says which: for each block, the bytes
+/// still held in it (a block index can be taken again by a new block after one
+/// is given back), and the textures marked for the PC's memory against those
+/// made there.
+#[cfg(windows)]
+fn left_blocks_line() {
+    use std::sync::atomic::Ordering::Relaxed;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let next = NEXT.load(Relaxed);
+    if now < next || NEXT.compare_exchange(next, now.saturating_add(5_000), Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let left = LEFT_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let held: Vec<Option<u64>> = left.iter().map(|&(pool, block)| crate::pool::block_held(pool, block)).collect();
+    let gone = held.iter().filter(|h| h.is_none()).count();
+    let empty = held.iter().filter(|h| **h == Some(0)).count();
+    let still: u64 = held.iter().flatten().sum();
+    let first: Vec<u64> = held.iter().take(12).map(|h| h.map_or(0, |b| b >> 20)).collect();
+    tracing::info!(
+        "texture blocks that left the card: {} since the start; given back {}, empty {}, still holding {} MB (MB by block, \
+         the first: {:?}); textures marked for the PC's memory {} (of them small {}), copies made there {}, alive {} ({} MB); made whole on the card in the free part of its blocks {} since the start",
+        left.len(),
+        gone,
+        empty,
+        still >> 20,
+        first,
+        PC_COUNTS[0].load(Relaxed),
+        PACKED_SMALL.load(Relaxed),
+        PC_MADE.load(Relaxed),
+        PC_TEXTURES[0].load(Relaxed),
+        PC_TEXTURES[1].load(Relaxed) >> 20,
+        INTO_FREE_PART.load(Relaxed),
+    );
+}
+
+/// Textures made whole on the card in the free part of the texture blocks while it
+/// stood past the line (`draw.rs`, [`free_part_takes`]), since the start.
+#[cfg(windows)]
+pub(crate) static INTO_FREE_PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the PC may take `bytes` more of small copies of textures from a block
+/// leaving the card ([`pack_sparse_blocks`]) while it has no room for whole ones.
+/// Run 025624 (2026-12-02, RTX 2080 SUPER, Series S 720 to 1080): four cold blocks
+/// left, then every pass refused the next cold 64 MB block (`hot_mb=0 stuck_mb=0
+/// movable_mb=64`): free RAM had fallen to 2.9 GB, the host's memory pressure
+/// stays on until 5 GB is free, and [`pc_room_for`] refuses any copy while it is
+/// on. Windows were turned away (714 MB) and the card's lists were 59 to 69 ms.
+/// The textures of such a block average 64 KB; their small levels in the PC's
+/// memory are some 64 MB a block (64 KiB at least each, a committed resource),
+/// against 64 MB of the card given back. So: while pressured too, up to 512 MiB
+/// of copies in the PC's memory in all, and 3 GiB of commit kept free as for any.
+#[cfg(windows)]
+fn small_pc_room_for(bytes: u64) -> bool {
+    const MOST_PRESSURED: u64 = 512 << 20;
+    let taken = PC_TEXTURES[1].load(std::sync::atomic::Ordering::Relaxed);
+    let most = if crate::residency::pressured() { MOST_PRESSURED.min(pc_texture_most()) } else { pc_texture_most() };
+    pc_room_with(false, crate::residency::headroom(), taken, most, bytes)
+}
+
+#[cfg(any(windows, test))]
+fn block_can_leave(stuck: u64, movable: u64) -> bool {
+    stuck == 0 && movable >= (8 << 20)
+}
+
+/// Up to four whole texture blocks a second leave the card for the PC's
+/// memory while [`card_blocks_windows`]: the least recently asked first, so
+/// the block can be given back and the windows draws read can take its room.
+/// A slot that still shows a texture does not pin the block. The old copy
+/// stays until the new one is shown (`REPLACED`, [`texture_slot_flip`]), as
+/// when a copy in the PC's memory moves back ([`grow_small`]). A texture the
+/// card itself drew stays (`want_level`: made again from title memory it
+/// goes black) and pins its block.
+#[cfg(windows)]
+fn pack_sparse_blocks() {
+    use std::sync::atomic::Ordering::Relaxed;
+    const WAIT_MS: u64 = 1_000;
+    const HOT_MS: u64 = 3_000;
+    const BLOCKS_AT_ONCE: usize = 4;
+    const BYTES_AT_ONCE: u64 = 256 << 20;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if now < NEXT.load(Relaxed) {
+        return;
+    }
+    NEXT.store(now.saturating_add(WAIT_MS), Relaxed);
+    // pool and block, then hot bytes, stuck bytes, and the textures that can move.
+    // Each texture: address, bytes on the card, what a small copy of it takes of the PC
+    // (a committed resource takes 64 KiB at least), and whether it can be made small.
+    #[allow(clippy::type_complexity)]
+    let mut blocks: std::collections::BTreeMap<(u8, u64), (u64, u64, Vec<(usize, u64, u64, bool)>)> =
+        std::collections::BTreeMap::new();
+    {
+        let all = textures();
+        for &at in all.iter() {
+            // SAFETY: the table holds `at` for this loop.
+            let r = unsafe { &*(at as *const Resource) };
+            if !fills(&r.desc) || !r.host.placed.load(Relaxed) || r.host.pc.load(Relaxed) {
+                continue;
+            }
+            let made = match r.host.made.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => continue,
+            };
+            let Some((host, _)) = made.as_ref() else { continue };
+            if host.pc_bytes != 0 {
+                continue;
+            }
+            let Some((_, _, block, pool)) = crate::pool::block_load(&host.texture) else { continue };
+            let bytes = host.bytes.max(1);
+            // A slot or a list holding the copy does not pin the block: the
+            // old copy stays until the slot shows the one in the PC's memory.
+            let stuck = crate::texture::host_wrote(at) || host.tiled.is_some();
+            let hot = !stuck && !crate::host::long_ago(r.host.used.load(Relaxed), HOT_MS, 8);
+            let entry = blocks.entry((pool, block)).or_insert((0, 0, Vec::new()));
+            if stuck {
+                entry.1 += bytes;
+            } else {
+                if hot {
+                    entry.0 += bytes;
+                }
+                let cut = small_base(&r.desc, small_copy_most()) > 0
+                    || footprint(&r.desc).is_some_and(|f| f.size <= small_copy_most());
+                let small = bytes.min(small_copy_most()).max(64 << 10);
+                entry.2.push((at, bytes, small, cut));
+            }
+        }
+    }
+    #[allow(clippy::type_complexity)]
+    let mut choices: Vec<(u64, u64, bool, Vec<(usize, u64, u64, bool)>, (u8, u64))> = Vec::new();
+    let mut nearest: Option<(u64, u64, u64)> = None;
+    let mut small_promised = 0u64;
+    for (key, (hot, stuck, textures)) in blocks {
+        let movable: u64 = textures.iter().map(|t| t.1).sum();
+        // Whole copies in the PC's memory while it has room for them; else, every
+        // texture of the block cut to its small levels there (`small_pc_room_for`).
+        let whole = pc_room_for(movable);
+        let small_total: u64 = textures.iter().map(|t| t.2).sum();
+        let small = !whole
+            && textures.iter().all(|t| t.3)
+            && small_pc_room_for(small_promised.saturating_add(small_total));
+        if !block_can_leave(stuck, movable) || !whole && !small {
+            let closer = nearest.is_none_or(|(was_hot, was_stuck, _)| (stuck, hot) < (was_stuck, was_hot));
+            if closer {
+                nearest = Some((hot, stuck, movable));
+            }
+            continue;
+        }
+        if small {
+            small_promised += small_total;
+        }
+        choices.push((hot, movable, small, textures, key));
+    }
+    choices.sort_unstable_by_key(|(hot, movable, ..)| (*hot, std::cmp::Reverse(*movable)));
+    let mut left_blocks = BLOCKS_AT_ONCE;
+    let mut left_bytes = BYTES_AT_ONCE;
+    let mut any = false;
+    for (hot, wanted, small, leaving, key) in choices {
+        if left_blocks == 0 || left_bytes < (8 << 20) || !small && !pc_room_for(wanted) {
+            break;
+        }
+        let mut moved = 0u64;
+        let mut n = 0usize;
+        for (at, bytes, _, _) in leaving {
+            let all = textures();
+            if !all.contains(&at) {
+                continue;
+            }
+            // SAFETY: `at` is in the table this thread holds.
+            let r = unsafe { &*(at as *const Resource) };
+            let mut made = match r.host.made.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => continue,
+            };
+            let Some((host, _)) = made.as_ref() else { continue };
+            if host.pc_bytes != 0 || host.tiled.is_some() || crate::texture::host_wrote(at) {
+                continue;
+            }
+            r.host.pc.store(true, Relaxed);
+            crate::texture::unstage(at as This);
+            r.host.grown.store(true, Relaxed);
+            if let Some(old) = made.take() {
+                REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+            }
+            drop(made);
+            if small {
+                // Its small levels only, in the PC's memory, made from the title's own
+                // bytes; `grow_small` gives it the rest on the card when there is room.
+                r.host.small.store(small_base(&r.desc, small_copy_most()), Relaxed);
+                SMALL.lock().unwrap_or_else(|e| e.into_inner()).push(at);
+                SMALL_COUNTS[0].fetch_add(1, Relaxed);
+                PACKED_SMALL.fetch_add(1, Relaxed);
+            }
+            remade_due(r);
+            drop(all);
+            PC_COUNTS[0].fetch_add(1, Relaxed);
+            moved += bytes;
+            n += 1;
+        }
+        if n > 0 {
+            // No new copy is cut from it, so it empties and is given back.
+            crate::pool::block_leaves(key.0, key.1);
+            LEFT_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).push(key);
+            any = true;
+            left_blocks -= 1;
+            left_bytes = left_bytes.saturating_sub(moved);
+            tracing::info!(
+                textures = n,
+                mb = moved >> 20,
+                of_mb = wanted >> 20,
+                hot_mb = hot >> 20,
+                small,
+                pc_mb = PC_TEXTURES[1].load(Relaxed) >> 20,
+                blocks_now = crate::pool::texture_blocks(),
+                blocks_given_back = crate::pool::texture_blocks_let_go(),
+                "texture block left the card for the windows"
+            );
+        }
+    }
+    if any {
+        return;
+    }
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let said = SAID.load(Relaxed);
+    if now >= said.saturating_add(5_000) && SAID.compare_exchange(said, now, Relaxed, Relaxed).is_ok() {
+        let (hot, stuck, movable) = nearest.unwrap_or((0, 0, 0));
+        tracing::info!(
+            hot_mb = hot >> 20,
+            stuck_mb = stuck >> 20,
+            movable_mb = movable >> 20,
+            "texture blocks: no block can leave the card for the windows"
+        );
+    }
+}
+
+
+/// Bytes of small copies made this texture pass past the card's line
+/// ([`make_small`] with no `card_room`), cut from the free part of the texture
+/// blocks; [`small_pass_begins`] sets it back at each pass.
+#[cfg(windows)]
+static SMALL_FROM_FREE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A texture pass begins: the small copies it may cut from the blocks' free part
+/// past the card's line are counted afresh ([`free_part_takes`]).
+#[cfg(windows)]
+pub(crate) fn small_pass_begins() {
+    SMALL_FROM_FREE.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether one more small copy of at most `bytes` fits, with those already
+/// promised this pass, in the free part of the texture blocks, a 64 MiB margin
+/// kept (pieces at rest count in `texture_room` before they can be used again),
+/// and the widest free range holds it: such a copy needs no new block. Counts
+/// it when it does.
+#[cfg(windows)]
+pub(crate) fn free_part_takes(bytes: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    const MARGIN: u64 = 64 << 20;
+    let promised = SMALL_FROM_FREE.load(Relaxed);
+    if crate::pool::texture_room().saturating_sub(MARGIN) < promised.saturating_add(bytes)
+        || crate::pool::texture_widest_free() < bytes
+    {
+        return false;
+    }
+    SMALL_FROM_FREE.fetch_add(bytes, Relaxed);
+    true
+}
 
 /// Whether the card may still take small copies ([`make_small`]) while it has
 /// no room for whole ones: what is in use, less the free part of the texture
@@ -2612,6 +2923,7 @@ fn hosted_with(
             host.pc_bytes = host.bytes.max(1);
             host.bytes = 0;
             PC_TEXTURES[0].fetch_add(1, Relaxed);
+            PC_MADE.fetch_add(1, Relaxed);
             PC_TEXTURES[1].fetch_add(host.pc_bytes, Relaxed);
         }
         host.grown.store(r.host.grown.swap(false, Relaxed), Relaxed);
@@ -3769,7 +4081,13 @@ pub(crate) fn let_go_idle() {
             crate::host::retire(made);
         }
     }
+    targets_line();
+    left_blocks_line();
+    crate::shadow::twice_line();
     let memory = crate::host::host().and_then(|h| h.video_memory());
+    if memory.is_some_and(|[budget, used, ..]| card_blocks_windows(budget, used, crate::shadow::window_card_left())) {
+        pack_sparse_blocks();
+    }
     static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let keep = *KEEP
         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
@@ -4252,14 +4570,36 @@ fn frame_at(ring: &std::collections::VecDeque<(u64, u64)>, at_ms: u64) -> Option
 }
 
 /// The addresses of the oldest of `copies` (address, last use, bytes),
-/// sorted, whose bytes first cover `need`.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// sorted, whose bytes first cover `need`. Kept for the test of that order;
+/// eviction uses [`emptiest_covering`].
+#[cfg(test)]
 fn oldest_covering(mut copies: Vec<(usize, u64, u64)>, need: u64) -> Vec<usize> {
     copies.sort_by_key(|&(_, used, _)| used);
     let mut sum = 0u64;
     let mut out: Vec<usize> = copies
         .into_iter()
         .take_while(|&(_, _, bytes)| {
+            let more = sum < need;
+            sum += bytes;
+            more
+        })
+        .map(|(at, ..)| at)
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// As [`oldest_covering`], but the copies in the block with the least still
+/// held go first (`held`, then the block, then last use). A texture with a
+/// heap of its own is `held` 0: letting it go returns its memory at once.
+/// Bytes freed in the fullest blocks stay paid for until a block is empty.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn emptiest_covering(mut copies: Vec<(usize, u64, u64, u64, u64)>, need: u64) -> Vec<usize> {
+    copies.sort_by_key(|&(_, used, _, held, block)| (held, block, used));
+    let mut sum = 0u64;
+    let mut out: Vec<usize> = copies
+        .into_iter()
+        .take_while(|&(_, _, bytes, _, _)| {
             let more = sum < need;
             sum += bytes;
             more
@@ -4329,14 +4669,17 @@ fn dead_rt_reclaimable(
     (is_superseded && idle_superseded) || (is_unmapped && idle_unmapped)
 }
 
+/// `(frame, ms)` points, one a second at most, two minutes of them.
+#[cfg(windows)]
+static FRAME_RING: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
 /// Records `(frame, now_ms)` at most once per second and returns the frame
 /// number `idle_ms` ago from the 120-second ring, shared by [`slot_evict`] and
 /// [`reclaim_dead_render_targets`].
 #[cfg(windows)]
 fn record_frame_ring(frame: u64, now_ms: u64, idle_ms: u64) -> Option<u64> {
-    static RING: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
-        std::sync::Mutex::new(std::collections::VecDeque::new());
-    let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ring = FRAME_RING.lock().unwrap_or_else(|e| e.into_inner());
     // (At most a point a second: the sweep runs at every submission.)
     if ring.back().is_none_or(|&(_, ms)| now_ms >= ms + 1000) {
         ring.push_back((frame, now_ms));
@@ -4552,6 +4895,16 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
         idle_ms.clamp(4_000, 15_000)
     };
     let cutoff = record_frame_ring(frame, now_ms, evict_idle_ms);
+    // Textures picked by index: with the short idle time (`1`), or never.
+    // The default (`2`) used to null them past the whole budget. It left the
+    // bytes in the blocks (run 011138: 22,295 slots still null, 1.2 to 1.4 GB
+    // free inside the blocks, the card still over its budget) and the
+    // surfaces went white. Those blocks are emptied by [`pack_sparse_blocks`].
+    let indexed_cutoff = match crate::sampled::evict_mode() {
+        1 => cutoff,
+        _ => None,
+    }
+    .unwrap_or(u64::MAX);
     // (After the ring above, which a flush reads with the switch off too.)
     // A flush needs neither the switch nor the card's numbers.
     let settings = slot_evict_settings().zip(video);
@@ -4600,7 +4953,7 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
         return (0, 0);
     }
     let protect_ms = if over_budget { 10_000 } else { PROTECT_MS };
-    let job = SlotJob { need, evict_idle_ms, frames, frame, cutoff, protect_ms, flush };
+    let job = SlotJob { need, evict_idle_ms, frames, frame, cutoff, indexed_cutoff, protect_ms, flush };
     // A flush (F7, F8) says at once what it let go, so it looks here.
     if !forced && slot_evict_aside() {
         slot_look_aside(job);
@@ -4633,6 +4986,9 @@ struct SlotJob {
     frames: u64,
     frame: u64,
     cutoff: u64,
+    /// The frame before which a texture picked by index must have gone unmarked
+    /// (`crate::sampled::evict_mode`); `u64::MAX`: none goes.
+    indexed_cutoff: u64,
     protect_ms: u64,
     flush: u8,
 }
@@ -4642,7 +4998,8 @@ struct SlotJob {
 #[cfg(windows)]
 #[derive(Default)]
 struct SlotLook {
-    copies: Vec<(usize, u64, u64)>,
+    /// Address, last use, bytes, bytes the block still holds, block index.
+    copies: Vec<(usize, u64, u64, u64, u64)>,
     raws: std::collections::HashMap<usize, usize>,
 }
 
@@ -4676,7 +5033,8 @@ fn slot_look(at: usize, job: &SlotJob, look: &mut SlotLook) {
     if let Some((host, _)) = made.as_ref()
         && std::sync::Arc::strong_count(host) == 1
     {
-        look.copies.push((at, stamp & 0xffff_ffff, host.bytes));
+        let (held, _, block, _) = crate::pool::block_load(&host.texture).unwrap_or((0, 0, u64::MAX, 0));
+        look.copies.push((at, stamp & 0xffff_ffff, host.bytes, held, block));
         look.raws.insert(windows::core::Interface::as_raw(&host.texture) as usize, at);
     }
 }
@@ -4691,7 +5049,7 @@ fn slot_choose(look: SlotLook, job: &SlotJob) -> Vec<SlotVictim> {
     if copies.is_empty() {
         return Vec::new();
     }
-    let (mut slots, kept, blocked, cold) = crate::descriptor::evictable_slots(&raws, job.frame, job.cutoff);
+    let (mut slots, kept, blocked, cold) = crate::descriptor::evictable_slots(&raws, job.frame, job.cutoff, job.indexed_cutoff);
     SLOT_STATE[3].store(raws.len() as u64, Relaxed);
     SLOT_STATE[2].store(blocked, Relaxed);
     SLOT_STATE[1].store(kept, Relaxed);
@@ -4704,7 +5062,7 @@ fn slot_choose(look: SlotLook, job: &SlotJob) -> Vec<SlotVictim> {
     }
     copies.retain(|&(at, ..)| slots.contains_key(&at));
     let raw_of: std::collections::HashMap<usize, usize> = raws.iter().map(|(&raw, &at)| (at, raw)).collect();
-    oldest_covering(copies, job.need)
+    emptiest_covering(copies, job.need)
         .into_iter()
         .filter_map(|at| Some(SlotVictim { at, raw: *raw_of.get(&at)?, slots: slots.remove(&at)? }))
         .collect()
@@ -4865,7 +5223,7 @@ fn slot_still_victim(victim: &SlotVictim, job: &SlotJob) -> bool {
         }
     };
     // (The slots after the table, as in the look.)
-    same && crate::descriptor::slots_still_evictable(victim.raw, &victim.slots, crate::frame::current(), job.cutoff)
+    same && crate::descriptor::slots_still_evictable(victim.raw, &victim.slots, crate::frame::current(), job.cutoff, job.indexed_cutoff)
 }
 
 /// Lets go of the host copies of `victims` with their slots; how many and
@@ -5080,7 +5438,7 @@ pub(crate) fn unmapped_holders() -> [u64; 16] {
 /// first frame to 3,075 MB 150 s later in run 197 and never shrank, while
 /// 26,517 copies of filled textures were let go to stay under the card's
 /// line; on an 8 GB card they grew by 1.4 GB over a session (#791).
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 pub(crate) fn targets_census(chunk: Option<usize>) -> [u64; 16] {
     use std::sync::atomic::Ordering::Relaxed;
     let mut c = [0u64; 16];
@@ -5132,6 +5490,64 @@ pub(crate) fn targets_census(chunk: Option<usize>) -> [u64; 16] {
         }
     });
     c
+}
+
+/// Bytes of the render targets' host copies on the card (twins included) at the last
+/// [`targets_line`] (every 30 s), for the memory ledger (`budget.rs`); 0 before the first.
+#[cfg(windows)]
+pub(crate) static TARGET_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Every 30 s, on a thread of its own, the render targets' line in a release
+/// log too ([`targets_census`], walked 4,096 textures at a time). The card's
+/// use at Series S is about 3 GB besides texture copies, copies of title memory
+/// and windows (run 025624, 2026-12-02: VRAM 7.1 of 6.9), and no release run
+/// said what it is. Before changing targets (`VICTORY_LAZY_TWINS`,
+/// `VICTORY_ALIAS_TARGETS` left block artifacts), this says how much of it is
+/// targets and their twins, and how much of that is idle, unmapped or replaced.
+#[cfg(windows)]
+pub(crate) fn targets_line() {
+    use std::sync::atomic::Ordering::Relaxed;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let now = crate::host::now_ms();
+    let next = NEXT.load(Relaxed);
+    if now < next || NEXT.compare_exchange(next, now.saturating_add(30_000), Relaxed, Relaxed).is_err() {
+        return;
+    }
+    if next == 0 || RUNNING.swap(true, Relaxed) {
+        // (Not at the first call: the title is still loading.)
+        return;
+    }
+    let walk = std::thread::Builder::new().name("victory-targets".into()).spawn(|| {
+        let start = std::time::Instant::now();
+        let c = targets_census(Some(4096));
+        TARGET_BYTES.store(c[1], Relaxed);
+        let mb = |b: u64| b >> 20;
+        tracing::info!(
+            "render targets on the card (twins included): {} copies {} MB; title memory unmapped {} ({} MB); idle 30 s and \
+             held by nothing {} ({} MB); both {} ({} MB); placed {} ({} MB); replaced by a newer target at their memory {} \
+             ({} MB); filled textures the host wrote {} ({} MB); counted in {} ms",
+            c[0],
+            mb(c[1]),
+            c[2],
+            mb(c[3]),
+            c[4],
+            mb(c[5]),
+            c[6],
+            mb(c[7]),
+            c[10],
+            mb(c[11]),
+            c[12],
+            mb(c[13]),
+            c[8],
+            mb(c[9]),
+            start.elapsed().as_millis(),
+        );
+        RUNNING.store(false, Relaxed);
+    });
+    if walk.is_err() {
+        RUNNING.store(false, Relaxed);
+    }
 }
 
 /// Whether the target `at`, whose title memory is at `address`, is no longer
@@ -5200,7 +5616,7 @@ pub(crate) fn census(chunk: Option<usize>) -> [u64; 10] {
 /// an 8 GB card) while every texture made or freed waited for it. In
 /// chunks the counts are of textures alive at slightly different times,
 /// which is good enough for a memory line.
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 fn walk_textures(chunk: Option<usize>, mut each: impl FnMut(usize, &Resource)) {
     use std::ops::Bound::{Excluded, Unbounded};
     let Some(chunk) = chunk.map(|c| c.max(1)) else {
@@ -6810,6 +7226,7 @@ mod tests {
             frames: 4,
             frame: 100,
             cutoff: 50,
+            indexed_cutoff: u64::MAX,
             protect_ms: super::PROTECT_MS,
             flush: 0,
         };
@@ -6847,6 +7264,7 @@ mod tests {
             frames: 0,
             frame: 0,
             cutoff: 0,
+            indexed_cutoff: u64::MAX,
             protect_ms: 0,
             flush: 0,
         };
@@ -6904,7 +7322,7 @@ mod tests {
                 assert!(host.mirror(0, handle, true).is_some());
                 assert_ne!(crate::descriptor::record_at(handle).unwrap(), before);
                 super::resource(original).host.used.store(crate::host::moment().max(1), Relaxed);
-                let job = super::SlotJob { need: 1, evict_idle_ms: 0, frames: 0, frame: 0, cutoff: 0, protect_ms: 0, flush: 0 };
+                let job = super::SlotJob { need: 1, evict_idle_ms: 0, frames: 0, frame: 0, cutoff: 0, indexed_cutoff: u64::MAX, protect_ms: 0, flush: 0 };
                 let result = super::slot_apply(vec![victim], &job, false);
                 let (texture, _) = super::hosted(replacement, false).expect("replacement host texture");
                 let preserved = host.texture_slot_made_from(0, handle)
@@ -7025,6 +7443,19 @@ mod tests {
         assert_eq!(oldest_covering(copies.clone(), 10), vec![0x100]);
         assert_eq!(oldest_covering(copies.clone(), 0), Vec::<usize>::new());
         assert_eq!(oldest_covering(copies, 1000), vec![0x100, 0x200, 0x300, 0x400]);
+    }
+
+    /// A newer copy in a nearly empty block goes before an older one in a
+    /// full block, and a copy with a heap of its own (held 0) before both.
+    #[test]
+    fn the_copies_in_the_emptiest_block_go_first() {
+        let copies = vec![
+            (0x100, 1, 10, 1_000, 1),
+            (0x200, 50, 10, 10, 2),
+            (0x300, 40, 10, 0, u64::MAX),
+        ];
+        assert_eq!(emptiest_covering(copies.clone(), 10), vec![0x300]);
+        assert_eq!(emptiest_covering(copies, 20), vec![0x200, 0x300]);
     }
 
     /// A slot's table stamp is the frame plus one in 31 bits: "seen since
@@ -9602,6 +10033,17 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(slot_evict_backoff_ms(0, true), 15_000);
         assert_eq!(slot_evict_backoff_ms(10, true), 2_000);
         assert_eq!(slot_evict_backoff_ms(10, false), 5_000);
+    }
+
+    #[test]
+    fn a_cold_block_leaves_when_the_windows_still_need_the_card() {
+        let budget = 7_000 << 20;
+        assert!(card_blocks_windows(budget, 6_700 << 20, 1_400 << 20));
+        assert!(!card_blocks_windows(budget, 5_000 << 20, 1_400 << 20));
+        assert!(!card_blocks_windows(budget, 6_900 << 20, 0));
+        assert!(block_can_leave(0, 50 << 20));
+        assert!(!block_can_leave(1, 50 << 20), "a texture the card drew pins the block");
+        assert!(!block_can_leave(0, 2 << 20));
     }
 
     #[test]

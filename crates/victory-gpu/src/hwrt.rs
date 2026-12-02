@@ -1850,6 +1850,11 @@ pub(crate) fn note_dispatch(q: &victory_shader::emit::RayQueries) {
 }
 
 /// The lines of the log every five seconds, over `frames` frames.
+/// Bytes of hardware RT structures alive now (the BLAS ledger), for the memory ledger (`budget.rs`).
+pub(crate) fn structure_bytes() -> u64 {
+    LEDGER.alive.load(Ordering::Relaxed)
+}
+
 pub(crate) fn report_line(frames: f64) {
     if !requested() {
         return;

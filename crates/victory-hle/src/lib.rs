@@ -46,6 +46,9 @@ pub mod modules;
 pub mod mousehook;
 mod registry;
 pub mod runtime;
+/// The INS trainer's actions on the title's thread.
+#[cfg(windows)]
+pub mod trainer;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};

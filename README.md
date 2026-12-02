@@ -9,6 +9,24 @@ panel. This fork adds work on memory placement, the shader translator and the ov
 > the title. It is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA.
 > See [docs/asset-policy.md](docs/asset-policy.md).
 
+## Settings everyone uses
+
+Work on this fork uses one settings file, so two people are not comparing different pictures.
+Before a run, `%LOCALAPPDATA%\victory\victory-settings.txt` has to be the block at the top of
+[CLAUDE.md](CLAUDE.md). An empty value turns that switch off, so the empty lines stay.
+`VICTORY_ADAPTER` is the test machine's RTX 2080 SUPER: on another card, change only that line.
+
+That block is Series S, 1280x720 drawn to 1080p, DLSS Quality, frame generation off, texture
+quality low, the game's own draw distance, and the light stand-in on
+(`VICTORY_AMBIENT=0.8`, `VICTORY_AMBIENT_SPECULAR=1`, `VICTORY_AMBIENT_AIR=1`).
+
+**Ray tracing is broken and is not a priority.** `VICTORY_HW_RT` and `VICTORY_BVH_BUILDER` stay
+empty. Do not turn either on. Hardware ray tracing removed the device on the 8 GB test card, and
+the game's own ray tracing is off on purpose. Shadows and reflections are still being fixed with
+ray tracing off: some surfaces are too bright, some rooms go black, light flickers, and a shiny
+sculpture still shows a black lace. Frame rate is the other open job. A steady 30 fps in the
+street is not there yet.
+
 ## What this fork adds
 
 It was measured on an RTX 2080 SUPER 8 GB (PCIe 3.0), a Ryzen 7 7800X3D and 32 GB of RAM, using the Series S
