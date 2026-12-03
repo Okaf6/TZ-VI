@@ -47,7 +47,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "the same generated rows as crates/tzvi-loader/src/heap_sites/frame_users.rs, kept with the oracle loader; no title bytes",
     ),
     (
-        "docs/tzvi-logo.png",
+        "docs/tzvi-logo-purple.png",
         "the project's own logo, shown in the README (owner's picture, 2026-12-01)",
     ),
     (

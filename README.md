@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/tzvi-logo.png" alt="TZ-VI" width="260"></p>
+<p align="center"><img src="docs/tzvi-logo-purple.png" alt="TZ-VI" width="260"></p>
 
 # TZ-VI
 
