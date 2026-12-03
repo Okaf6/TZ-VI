@@ -6,9 +6,8 @@
 natively and emulates the console's system and graphics, from files **you** supply. It is in
 early development: one game runs so far, and compatibility with others varies.
 
-TZ-VI's code is [Darner](https://codefloe.com/TrustNo1/Darner), taken whole and renamed
-(`darner` / `Darner` / `DARNER_` to `tzvi` / `TZ-VI` / `TZVI_`). GPL-3.0-or-later.
-Darner's contributors are named in [CREDITS.md](CREDITS.md).
+TZ-VI is built on top of [Darner](https://codefloe.com/TrustNo1/Darner). Thanks to everyone
+who worked on it; they are named in [CREDITS.md](CREDITS.md). GPL-3.0-or-later.
 
 **Contents:** [Download](#download) · [The launcher](#the-tz-vi-launcher) ·
 [Build it yourself](#build-it-yourself) · [The goal: 30+ fps](#the-goal-30-fps-at-all-times) ·
@@ -194,7 +193,7 @@ performance, the city runs at about **16–25 fps**. What was found so far, and 
 **The easy way: one file, nothing to build**
 
 1. Download `TZ-VI.exe` from the
-   [latest release](https://codefloe.com/TrustNo1/Darner/releases/latest).
+   [latest release](https://github.com/Okaf6/TZ-VIctory-NVIDIA/releases/latest).
 2. Put it into the folder of **your own dump** of the title's Xbox Series
    folder, next to `game_scarlett_master.exe`.
 3. Double-click it. Windows may say the publisher is unknown (the file is not
