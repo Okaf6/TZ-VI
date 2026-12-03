@@ -6,163 +6,311 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-    <aside>
-      <div class="side-brand">
-        <img src="tzvi.ico" alt="" width="34" height="34" />
-        <div>
-          <strong>TZ-VI</strong>
-          <small>Launcher</small>
-        </div>
+    <aside class="side">
+      <div class="brand" id="brand-drag">
+        <img src="tzvi.ico" alt="" width="30" height="30" />
+        <span class="wordmark">TZ-VI</span><span class="wordmark-sub">Launcher</span>
       </div>
-      <nav>
-        <button type="button" class="nav on" data-page="play">
-          <svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" /></svg>Play
-        </button>
-        <button type="button" class="nav" data-page="console">
-          <svg viewBox="0 0 24 24"><path d="M4 6l6 6-6 6M12 18h8" /></svg>Console
-        </button>
-        <button type="button" class="nav" data-page="settings">
-          <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>Settings
-        </button>
-      </nav>
+
+      <p class="side-label">Library</p>
+      <button type="button" class="lib-item on" data-tab="play">
+        <img src="tzvi.ico" alt="" width="34" height="34" />
+        <span class="lib-text">
+          <strong>TZ-VI <svg class="tick" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" /><path d="M5 8.2l2 2 4-4.2" /></svg></strong>
+          <small id="lib-sub">NVIDIA · Not played yet</small>
+        </span>
+        <span class="lib-badge" id="lib-badge"></span>
+      </button>
+
+      <p class="side-label">Your PC</p>
+      <button type="button" class="pc-mini" data-tab="system">
+        <span><i class="dot" id="pc-dot"></i><b id="pc-gpu">Looking…</b></span>
+        <small id="pc-line">—</small>
+      </button>
+
       <div class="side-foot">
         <span class="pulse" id="side-pulse"></span>
         <span id="side-state">Idle</span>
+        <button type="button" class="update-pill hidden" id="update-pill">Update</button>
         <span class="ver" id="side-version">0.1.0</span>
       </div>
     </aside>
-    <div class="shell">
+
+    <main class="shell">
       <header id="titlebar">
-        <span id="crumb">Play</span>
-        <div class="title-actions">
+        <nav class="tabs">
+          <button type="button" class="tab on" data-tab="play">Play</button>
+          <button type="button" class="tab" data-tab="sessions">Sessions</button>
+          <button type="button" class="tab" data-tab="mods">Mods</button>
+          <button type="button" class="tab" data-tab="system">System</button>
+          <button type="button" class="tab" data-tab="console">Console</button>
+          <button type="button" class="tab" data-tab="settings">Settings</button>
+        </nav>
+        <div class="win-buttons">
           <button id="min" class="win" type="button" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8" /></svg></button>
           <button id="max" class="win" type="button" aria-label="Maximize"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1" /></svg></button>
           <button id="close" class="win close" type="button" aria-label="Close"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg></button>
         </div>
       </header>
 
-      <section id="play" class="page">
-        <div class="hero">
-          <div class="hero-text">
-            <p class="kicker">Xbox Series on this PC</p>
-            <h1>TZ-VI</h1>
-            <div class="chips">
-              <span id="exe-name" class="chip">No game selected</span>
-              <span id="sum-picture" class="chip soft"></span>
-            </div>
-            <p id="status" class="lede">Choose the folders in Settings, then play.</p>
-            <p id="need" class="hint">Choose the game folder and the data folder in Settings. The data folder is the one that holds the profile folders, not a folder inside it.</p>
-            <div class="dock">
-              <button id="play-go" class="play" type="button"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" /></svg><span>Play</span></button>
-              <button id="stop" class="ghost hidden" type="button">Stop</button>
-            </div>
-          </div>
-          <img class="hero-mark" src="tzvi.ico" alt="" width="148" height="148" />
+      <!-- PLAY -->
+      <section id="play" class="page page-play">
+        <div class="art" aria-hidden="true">
+          <svg viewBox="0 0 1200 700" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#0c0618" />
+                <stop offset="0.38" stop-color="#2a0f47" />
+                <stop offset="0.52" stop-color="#6a1f72" />
+                <stop offset="0.6" stop-color="#c2347f" />
+                <stop offset="0.64" stop-color="#ff7a6b" />
+              </linearGradient>
+              <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#ffe08a" />
+                <stop offset="0.55" stop-color="#ff7a7a" />
+                <stop offset="1" stop-color="#d6339a" />
+              </linearGradient>
+              <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#2b0b3d" />
+                <stop offset="1" stop-color="#07040d" />
+              </linearGradient>
+              <mask id="sun-cut">
+                <rect width="1200" height="700" fill="#fff" />
+                <rect x="0" y="372" width="1200" height="5" fill="#000" />
+                <rect x="0" y="390" width="1200" height="7" fill="#000" />
+                <rect x="0" y="409" width="1200" height="9" fill="#000" />
+                <rect x="0" y="428" width="1200" height="11" fill="#000" />
+              </mask>
+              <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+                <stop offset="0" stop-color="#ff5fb8" stop-opacity="0.55" />
+                <stop offset="1" stop-color="#ff5fb8" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <rect width="1200" height="700" fill="url(#sky)" />
+            <g class="stars" fill="#fff">
+              <circle cx="120" cy="80" r="1.2" /><circle cx="260" cy="150" r="0.9" /><circle cx="410" cy="60" r="1.4" />
+              <circle cx="560" cy="120" r="0.8" /><circle cx="700" cy="50" r="1.1" /><circle cx="980" cy="90" r="1.3" />
+              <circle cx="1100" cy="170" r="0.9" /><circle cx="330" cy="230" r="0.7" /><circle cx="1040" cy="240" r="0.8" />
+              <circle cx="640" cy="210" r="0.9" /><circle cx="60" cy="210" r="1" /><circle cx="860" cy="160" r="0.7" />
+            </g>
+            <circle cx="750" cy="330" r="260" fill="url(#glow)" />
+            <circle cx="750" cy="330" r="150" fill="url(#sun)" mask="url(#sun-cut)" />
+            <path d="M0 448 L90 400 L170 430 L260 372 L360 438 L430 410 L520 448 Z" fill="#3a1252" opacity="0.9" />
+            <path d="M640 448 L720 418 L790 436 L900 388 L1010 432 L1100 404 L1200 440 L1200 448 Z" fill="#3a1252" opacity="0.9" />
+            <rect y="448" width="1200" height="252" fill="url(#ground)" />
+            <g class="grid" stroke="#ff4fb0" stroke-opacity="0.35" stroke-width="1.2">
+              <path d="M600 448 L-600 700 M600 448 L-200 700 M600 448 L200 700 M600 448 L520 700 M600 448 L680 700 M600 448 L1000 700 M600 448 L1400 700 M600 448 L1800 700" />
+              <g class="grid-rows">
+                <path d="M0 456 H1200 M0 470 H1200 M0 490 H1200 M0 518 H1200 M0 556 H1200 M0 606 H1200 M0 672 H1200" />
+              </g>
+            </g>
+            <rect y="446" width="1200" height="3" fill="#ff8fd0" opacity="0.8" />
+            <g class="palm" fill="#08030f" stroke="#08030f">
+              <g transform="translate(-140 0)"><path d="M1120 700 C1112 620 1100 540 1080 470" fill="none" stroke-width="13" stroke-linecap="round" />
+              <path d="M1080 470 Q1020 440 955 488 Q1015 452 1080 478 Z" />
+              <path d="M1080 470 Q1028 405 968 412 Q1030 424 1080 476 Z" />
+              <path d="M1080 470 Q1082 408 1050 372 Q1094 416 1085 474 Z" />
+              <path d="M1080 470 Q1132 406 1188 416 Q1130 428 1084 476 Z" />
+              <path d="M1080 470 Q1142 444 1196 494 Q1136 458 1082 478 Z" /></g>
+              <path d="M70 700 C76 640 86 580 104 530" fill="none" stroke-width="9" stroke-linecap="round" />
+              <path d="M104 530 Q58 508 8 545 Q55 516 104 537 Z" />
+              <path d="M104 530 Q66 482 20 486 Q68 496 104 535 Z" />
+              <path d="M104 530 Q144 484 186 492 Q142 500 106 536 Z" />
+              <path d="M104 530 Q150 512 192 548 Q146 522 105 538 Z" />
+            </g>
+          </svg>
+          <div class="art-fade"></div>
         </div>
 
-        <div id="prepare" class="prepare hidden">
-          <div class="prepare-top">
+        <div class="play-body">
+          <div id="update-banner" class="update-banner hidden">
+            <span class="update-dot"></span>
             <div>
-              <strong>Preparing shaders</strong>
-              <span id="prep-step">Getting started</span>
+              <strong id="update-title">A new TZ-VI is out</strong>
+              <small id="update-sub">Download it from GitHub</small>
             </div>
-            <div class="row">
-              <button id="quit-prep" class="ghost" type="button">Quit</button>
-              <button id="play-now" class="play slim" type="button">Play now</button>
+            <button id="update-go" class="btn-accent small" type="button">Get the update</button>
+          </div>
+
+          <div class="game-head">
+            <img src="tzvi.ico" alt="" width="54" height="54" class="game-mark" />
+            <h1>TZ-VI <svg class="tick big" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" /><path d="M5 8.2l2 2 4-4.2" /></svg></h1>
+          </div>
+          <p class="game-desc">
+            Xbox Series on your PC, built on top of Darner, tuned for NVIDIA RTX cards with 8 GB of video memory.
+            The goal: 30+ fps at all times.
+          </p>
+          <div class="chips">
+            <span id="exe-name" class="chip">No game selected</span>
+            <span id="sum-picture" class="chip soft"></span>
+          </div>
+
+          <div class="play-row">
+            <button id="play-go" class="play" type="button"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" /></svg><span>Play</span></button>
+            <button id="stop" class="btn-ghost hidden" type="button">Stop</button>
+            <div class="more">
+              <button id="more-btn" class="btn-square" type="button" aria-label="More"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg></button>
+              <div id="more-menu" class="menu hidden">
+                <button type="button" data-act="prepare">Prepare shaders now, then play</button>
+                <button type="button" data-act="game-dir">Open the game folder</button>
+                <button type="button" data-act="logs">Open the logs folder</button>
+                <button type="button" data-act="f1">Open the F1 settings file</button>
+                <button type="button" data-act="mods">Open the mods folder</button>
+                <button type="button" data-act="folders">Change folders</button>
+              </div>
             </div>
           </div>
-          <div class="bar"><div id="bar-fill"></div></div>
-          <p id="prep-count">Reading what is already made</p>
-          <p class="hint">Built once, so the game does not stop to make them while you play. Play now keeps what is built; the rest is made as the game needs it.</p>
-        </div>
+          <p class="last" id="last-played"><i class="dot"></i><span id="status">Choose the folders in Settings, then play.</span></p>
+          <p id="need" class="hint hidden">Choose the game folder and the data folder in Settings. The data folder is the one that holds the profile folders, not a folder inside it.</p>
 
-        <div id="stats" class="stats hidden">
-          <div class="stat">
-            <span>FPS</span>
-            <b id="fps-num">—</b>
-            <svg class="spark" id="fps-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg>
+          <div id="stats" class="figures live hidden">
+            <div class="fig"><b id="fps-num">—</b><span>FPS now</span><svg class="spark" id="fps-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg></div>
+            <div class="fig"><b><em id="ms-num">—</em><small> ms</small></b><span>Frame time</span><svg class="spark" id="ms-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg></div>
+            <div class="fig"><b id="draws-num">—</b><span>Draws a frame</span><svg class="spark" id="draws-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg></div>
           </div>
-          <div class="stat">
-            <span>Frame time</span>
-            <b><em id="ms-num">—</em><small>ms</small></b>
-            <svg class="spark" id="ms-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg>
-          </div>
-          <div class="stat">
-            <span>Draws a frame</span>
-            <b id="draws-num">—</b>
-            <svg class="spark" id="draws-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg>
-          </div>
-        </div>
 
-        <div class="tiles">
-          <button class="tile" type="button" data-goto="settings">
-            <span>Game folder</span>
-            <strong id="tile-game">—</strong>
-          </button>
-          <button class="tile" type="button" data-goto="settings">
-            <span>Data folder</span>
-            <strong id="tile-save">—</strong>
-          </button>
-          <button class="tile" type="button" data-goto="console">
-            <span>Log</span>
-            <strong>Open the console</strong>
-          </button>
+          <div id="figures" class="figures">
+            <div class="fig"><b id="f-playtime">—</b><span>Playtime</span></div>
+            <div class="fig"><b id="f-median">—</b><span>Median fps, last run</span></div>
+            <div class="fig"><b id="f-average">—</b><span>Average fps</span></div>
+            <div class="fig"><b id="f-low">—</b><span>1 % low</span></div>
+            <div class="fig"><b>NVIDIA</b><span>Made for</span></div>
+          </div>
+
+          <p class="play-foot">
+            <span id="foot-build">build —</span>
+            <span>Game <button type="button" class="link" data-tab="settings" id="tile-game">—</button></span>
+            <span>Data <button type="button" class="link" data-tab="settings" id="tile-save">—</button></span>
+          </p>
         </div>
       </section>
 
+      <!-- SESSIONS -->
+      <section id="sessions" class="page hidden">
+        <div class="page-head">
+          <div>
+            <h1>Recent sessions</h1>
+            <p class="sub">Measured on this PC from TZ-VI's own log. Only time in the world counts (menus and loading screens are left out). Nothing here leaves the PC.</p>
+          </div>
+          <button id="sessions-refresh" class="btn-ghost" type="button">Refresh</button>
+        </div>
+        <div id="compare" class="card hidden"></div>
+        <div id="session-list" class="session-list"><p class="empty">Reading the logs…</p></div>
+      </section>
+
+      <!-- MODS -->
+      <section id="mods" class="page hidden">
+        <div class="page-head">
+          <div>
+            <h1>Mods</h1>
+            <p class="sub">Changes apply the next time you press Play.</p>
+          </div>
+          <div class="row">
+            <button id="mods-open" class="btn-ghost" type="button">Open the folder</button>
+            <button id="mods-add" class="btn-accent" type="button">Add a mod</button>
+          </div>
+        </div>
+
+        <h2>Built in</h2>
+        <div class="mod-grid">
+          <div class="mod">
+            <div class="mod-icon violet">INS</div>
+            <div class="mod-text">
+              <strong>Trainer</strong>
+              <small>The in-game cheat menu. Press INS while playing to open it.</small>
+            </div>
+            <label class="switch"><input type="checkbox" id="mod-trainer" /><i></i></label>
+          </div>
+          <div class="mod">
+            <div class="mod-icon green">MFG</div>
+            <div class="mod-text">
+              <strong>MFG Unlocker</strong>
+              <small>Someone else's mod: DLSS frame generation on RTX 20 and 30 cards. Downloaded from its own GitHub at the next start.</small>
+            </div>
+            <label class="switch"><input type="checkbox" id="mod-mfg" /><i></i></label>
+          </div>
+        </div>
+
+        <h2>Mods folder</h2>
+        <p class="sub">Every <code>.dll</code> in <code>%LOCALAPPDATA%\tzvi\mods</code> is loaded at start. A mod switched off is renamed to <code>.dll.off</code> and kept.</p>
+        <div id="mod-list" class="mod-grid"></div>
+      </section>
+
+      <!-- SYSTEM -->
+      <section id="system" class="page hidden">
+        <div class="page-head">
+          <div>
+            <h1>Your PC</h1>
+            <p class="sub" id="sys-verdict">Looking at this PC…</p>
+          </div>
+          <button id="sys-refresh" class="btn-ghost" type="button">Check again</button>
+        </div>
+        <div class="sys-grid">
+          <div class="card">
+            <div id="sys-checks" class="checks"></div>
+            <p class="fine">Read on this PC only. TZ-VI's needs: an NVIDIA RTX 20 or newer, 8 GB of video memory, 32 GB of RAM, a CPU with AVX2, Windows 10 or 11.</p>
+          </div>
+          <div class="card">
+            <h3>On this PC so far</h3>
+            <div class="kv" id="sys-sessions"><p class="empty">No sessions yet.</p></div>
+            <h3>Details</h3>
+            <div class="kv" id="sys-details"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CONSOLE -->
       <section id="console" class="page hidden">
         <div class="page-head">
           <div>
-            <p class="kicker">Live</p>
             <h1>Console</h1>
+            <p class="sub">The newest log, live.</p>
           </div>
           <div class="row">
             <input id="log-filter" class="search" type="search" placeholder="Filter lines" spellcheck="false" />
-            <button id="open-logs" class="ghost" type="button">Open logs folder</button>
+            <button id="open-logs" class="btn-ghost" type="button">Open logs folder</button>
           </div>
         </div>
         <div id="console-out" class="log"><p class="empty">No log yet. It fills in once TZ-VI is running.</p></div>
       </section>
 
+      <!-- SETTINGS -->
       <section id="settings" class="page hidden">
         <div class="page-head">
           <div>
-            <p class="kicker">Launcher</p>
             <h1>Settings</h1>
+            <p class="sub">These apply the next time you press Play. A game that is already running keeps its own.</p>
           </div>
         </div>
 
-        <div class="folders">
-          <button id="set-game" class="card" type="button">
-            <span>Game folder</span>
-            <strong id="set-game-dir">Click to choose</strong>
-            <em>The folder that holds game_scarlett_master.exe</em>
+        <h2>Folders</h2>
+        <div class="group">
+          <button id="set-game" class="row-btn" type="button">
+            <span><strong>Game folder</strong><small>The folder that holds game_scarlett_master.exe</small></span>
+            <em id="set-game-dir">Click to choose</em>
           </button>
-          <button id="set-save" class="card" type="button">
-            <span>Data folder</span>
-            <strong id="set-save-dir">Click to choose</strong>
-            <em>The folder that holds the profile folders, not a folder inside it.</em>
+          <button id="set-save" class="row-btn" type="button">
+            <span><strong>Data folder</strong><small>The folder that holds the profile folders, not a folder inside it</small></span>
+            <em id="set-save-dir">Click to choose</em>
           </button>
         </div>
-        <p class="hint">These apply the next time you press Play. A game that is already running keeps its own.</p>
 
         <h2>Picture</h2>
-        <div class="fields">
-          <label class="field"><span>Console<small>The console the game thinks it runs on</small></span>
+        <div class="group">
+          <label class="field"><span><strong>Console</strong><small>The console the game thinks it runs on</small></span>
             <select id="TZVI_MENU_CONSOLE">
               <option value="series-s">Series S</option>
               <option value="series-x">Series X</option>
             </select>
           </label>
-          <label class="field"><span>Resolution<small>The size of the picture on your screen</small></span>
+          <label class="field"><span><strong>Resolution</strong><small>The size of the picture on your screen</small></span>
             <select id="TZVI_MENU_RES">
               <option value="1080to1440">1080 to 1440</option>
               <option value="1440">1440</option>
               <option value="4k">4K</option>
             </select>
           </label>
-          <label class="field"><span>Series S size<small>The size the game draws before DLSS</small></span>
+          <label class="field"><span><strong>Series S size</strong><small>The size the game draws before DLSS</small></span>
             <select id="TZVI_MENU_S_RES">
               <option value="720">1280 x 720</option>
               <option value="626">1113 x 626</option>
@@ -170,7 +318,7 @@
               <option value="360">640 x 360</option>
             </select>
           </label>
-          <label class="field"><span>DLSS<small>Upscaling: higher quality costs frames</small></span>
+          <label class="field"><span><strong>DLSS</strong><small>Upscaling: higher quality costs frames</small></span>
             <select id="TZVI_MENU_DLSS">
               <option value="off">Off</option>
               <option value="quality">Quality</option>
@@ -180,7 +328,7 @@
               <option value="dlaa">DLAA</option>
             </select>
           </label>
-          <label class="field"><span>DLSS model<small>K is sharper and steadier on hair and fences</small></span>
+          <label class="field"><span><strong>DLSS model</strong><small>K is sharper and steadier on hair and fences</small></span>
             <select id="TZVI_DLSS_PRESET">
               <option value="">Default</option>
               <option value="auto">Auto</option>
@@ -190,7 +338,7 @@
               <option value="l">L</option>
             </select>
           </label>
-          <label class="field"><span>Textures<small>Lower saves video memory</small></span>
+          <label class="field"><span><strong>Textures</strong><small>Lower saves video memory</small></span>
             <select id="TZVI_TEXTURE_QUALITY">
               <option value="">Full</option>
               <option value="high">High</option>
@@ -202,8 +350,8 @@
         </div>
 
         <h2>Frame</h2>
-        <div class="fields">
-          <label class="field"><span>Frame generation<small>Extra frames made between real ones</small></span>
+        <div class="group">
+          <label class="field"><span><strong>Frame generation</strong><small>Extra frames made between real ones</small></span>
             <select id="TZVI_MENU_FRAMEGEN">
               <option value="0">Off</option>
               <option value="2">2x</option>
@@ -211,14 +359,14 @@
               <option value="4">4x</option>
             </select>
           </label>
-          <label class="field"><span>Frame gen type<small>FSR 3 works on RTX 20 and 30</small></span>
+          <label class="field"><span><strong>Frame gen type</strong><small>FSR 3 works on RTX 20 and 30</small></span>
             <select id="TZVI_MENU_FG_TYPE">
               <option value="auto">Auto</option>
               <option value="dlss">DLSS</option>
               <option value="fsr">FSR 3</option>
             </select>
           </label>
-          <label class="field"><span>Frame rate cap</span>
+          <label class="field"><span><strong>Frame rate cap</strong><small>30 is what the console runs at</small></span>
             <select id="TZVI_MENU_FPS">
               <option value="1000">None</option>
               <option value="120">120</option>
@@ -226,7 +374,7 @@
               <option value="30">30</option>
             </select>
           </label>
-          <label class="field"><span>Window</span>
+          <label class="field"><span><strong>Window</strong><small>Alt+Enter switches while playing</small></span>
             <select id="TZVI_FULLSCREEN">
               <option value="">Window</option>
               <option value="1">No border</option>
@@ -235,15 +383,15 @@
         </div>
 
         <h2>Memory</h2>
-        <div class="fields">
-          <label class="field"><span>Ray tracing<small>Off is the tested setting on 8 GB cards</small></span>
+        <div class="group">
+          <label class="field"><span><strong>Ray tracing</strong><small>Off is the tested setting on 8 GB cards</small></span>
             <select id="TZVI_MENU_RT">
               <option value="off">Off</option>
               <option value="software">Software</option>
               <option value="hardware">Hardware</option>
             </select>
           </label>
-          <label class="field"><span>Video memory limit</span>
+          <label class="field"><span><strong>Video memory limit</strong><small>Auto follows what Windows gives the game</small></span>
             <select id="TZVI_VRAM_BUDGET_MB">
               <option value="">Auto</option>
               <option value="4096">4 GB</option>
@@ -251,18 +399,48 @@
               <option value="8192">8 GB</option>
             </select>
           </label>
+          <div class="field">
+            <span><strong>F1 settings file</strong><small>Everything else, as the in-game F1 menu saves it</small></span>
+            <button id="open-settings" class="btn-ghost" type="button">Open</button>
+          </div>
         </div>
 
-        <div class="setting-row">
-          <div>
-            <strong>F1 settings file</strong>
-            <p>Everything else, as the in-game F1 menu saves it.</p>
+        <h2>Launcher</h2>
+        <div class="group">
+          <div class="field">
+            <span><strong>Look</strong><small>The launcher's colour. Kept on this PC.</small></span>
+            <div class="swatches" id="swatches">
+              <button type="button" data-accent="violet" style="--sw:#a46bff" aria-label="Violet"></button>
+              <button type="button" data-accent="pink" style="--sw:#ff4fa3" aria-label="Pink"></button>
+              <button type="button" data-accent="cyan" style="--sw:#2ed3e6" aria-label="Cyan"></button>
+              <button type="button" data-accent="lime" style="--sw:#8be04e" aria-label="Lime"></button>
+              <button type="button" data-accent="amber" style="--sw:#ffb547" aria-label="Amber"></button>
+            </div>
           </div>
-          <button id="open-settings" class="ghost" type="button">Open</button>
+          <div class="field">
+            <span><strong>Updates</strong><small id="update-state">Not checked yet</small></span>
+            <button id="update-check" class="btn-ghost" type="button">Check now</button>
+          </div>
         </div>
         <p id="about" class="about"></p>
       </section>
-    </div>
+
+      <!-- PREPARING SHADERS -->
+      <div id="prepare" class="overlay hidden">
+        <div class="prep-box">
+          <div class="prep-glow" aria-hidden="true"></div>
+          <h2 class="prep-title">Preparing shaders</h2>
+          <p id="prep-step" class="prep-step">Getting started</p>
+          <div class="bar"><div id="bar-fill"></div></div>
+          <p id="prep-count" class="prep-count">Reading what is already made</p>
+          <p class="prep-note">Built once, so the game does not stop to make them while you play.<br />Play now keeps what is built; the rest is made as the game needs it.</p>
+          <div class="prep-buttons">
+            <button id="quit-prep" class="btn-ghost" type="button">Quit</button>
+            <button id="play-now" class="btn-accent" type="button">Play now</button>
+          </div>
+        </div>
+      </div>
+    </main>
     <script src="app.js"></script>
   </body>
 </html>

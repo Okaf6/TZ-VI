@@ -2,6 +2,11 @@
 //! `%LOCALAPPDATA%\tzvi\bin\<sha256>\` the first time it is missing. Saves are
 //! the folder `TZ-VI.exe` already reads as `TZVI_DATA_DIR`.
 
+mod mods;
+mod sessions;
+mod system;
+mod update;
+
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
@@ -230,7 +235,7 @@ fn choose_save(state: tauri::State<AppState>) -> Result<Status, String> {
 }
 
 #[tauri::command]
-fn play(app: AppHandle, state: tauri::State<AppState>) -> Result<Status, String> {
+fn play(app: AppHandle, state: tauri::State<AppState>, prepare: Option<bool>) -> Result<Status, String> {
     {
         let guard = state.run.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {
@@ -245,9 +250,16 @@ fn play(app: AppHandle, state: tauri::State<AppState>) -> Result<Status, String>
     save_paths(&paths)?;
     let program = ensure_exe(&state.sha)?;
     let title = PathBuf::from(&paths.game_dir).join(TITLE_EXE);
-    let mut child = Command::new(&program)
-        .arg("play")
-        .arg(&title)
+    let mut command = Command::new(&program);
+    command.arg("play").arg(&title);
+    // Shaders are made before the game starts when they are needed: the first start of
+    // this TZ-VI.exe, or a cache with no pipelines made yet. TZ-VI.exe decides.
+    command.args(["--set", "TZVI_FIRST_START_PRELOAD=1"]);
+    // "Prepare shaders now" in the menu: every shader, even if the cache looks full.
+    if prepare == Some(true) {
+        command.arg("--preload");
+    }
+    let mut child = command
         .env("TZVI_PROGRESS", "1")
         .env("TZVI_DATA_DIR", &paths.save_dir)
         .env("TZVI_GAME_DIR", &paths.game_dir)
@@ -296,6 +308,15 @@ fn stop_run(app: &AppHandle, state: &AppState) {
 fn stop(app: AppHandle, state: tauri::State<AppState>) -> Status {
     stop_run(&app, &state);
     status_of(&state)
+}
+
+#[tauri::command]
+fn open_game_dir() -> Result<(), String> {
+    let paths = load_paths();
+    if paths.game_dir.is_empty() {
+        return Err("No game folder chosen".into());
+    }
+    open_path(Path::new(&paths.game_dir))
 }
 
 #[tauri::command]
@@ -391,7 +412,7 @@ fn present_line(line: &str) -> Option<String> {
     } else {
         return None;
     };
-    let msg = line.splitn(2, ": ").nth(1).unwrap_or(line);
+    let msg = line.split_once(": ").map_or(line, |(_, m)| m);
     let msg: String = msg.chars().take(140).collect();
     if msg.len() < 12 {
         return None;
@@ -414,6 +435,8 @@ fn log_tail() -> String {
 }
 
 const MENU_KEYS: &[&str] = &[
+    "TZVI_MFG_UNLOCKER",
+    "TZVI_TRAINER",
     "TZVI_MENU_CONSOLE",
     "TZVI_MENU_RES",
     "TZVI_MENU_S_RES",
@@ -503,7 +526,16 @@ pub fn run() {
             pace,
             log_tail,
             menu_values,
-            set_menu
+            set_menu,
+            sessions::sessions,
+            system::system_info,
+            update::check_update,
+            update::open_url,
+            mods::mods_list,
+            mods::mod_toggle,
+            mods::mod_add,
+            mods::open_mods,
+            open_game_dir
         ])
         .run(tauri::generate_context!())
         .expect("TZ-VI Launcher");
