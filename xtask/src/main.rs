@@ -1,3 +1,4 @@
+//! Brought from Darner (https://codefloe.com/TrustNo1/Darner), GPL-3.0-or-later. Contributors are named in CREDITS.md.
 //! Repository maintenance. Run with `cargo xtask <command>`.
 
 mod policy;

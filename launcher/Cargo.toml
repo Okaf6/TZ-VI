@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["src-tauri"]
+
+[profile.release]
+lto = false
+codegen-units = 16
+panic = "abort"

@@ -629,6 +629,167 @@ dependencies = [
 ]
 
 [[package]]
+name = "tzvi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "memchr",
+ "tempfile",
+ "tzvi-core",
+ "tzvi-formats",
+ "tzvi-game",
+ "tzvi-hle",
+ "tzvi-loader",
+ "tzvi-pe",
+ "tzvi-shader",
+ "walkdir",
+ "windows-sys",
+]
+
+[[package]]
+name = "tzvi-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "tzvi-diff-formats"
+version = "0.1.0"
+dependencies = [
+ "tzvi-formats-rewrite",
+ "vi-ref-formats",
+ "windows",
+]
+
+[[package]]
+name = "tzvi-formats"
+version = "0.1.0"
+
+[[package]]
+name = "tzvi-formats-rewrite"
+version = "0.1.0"
+
+[[package]]
+name = "tzvi-game"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "thiserror",
+ "tracing",
+ "tzvi-core",
+ "tzvi-formats",
+ "tzvi-loader",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "tzvi-gpu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "mimalloc",
+ "tempfile",
+ "tracing",
+ "tzvi-formats",
+ "tzvi-pipeline",
+ "tzvi-shader",
+ "tzvi-simd",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "tzvi-hle"
+version = "0.1.0"
+dependencies = [
+ "opus-pure",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "tzvi-core",
+ "tzvi-formats",
+ "tzvi-gpu",
+ "tzvi-loader",
+ "tzvi-mem",
+ "tzvi-pe",
+ "tzvi-simd",
+ "windows",
+ "windows-core",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "tzvi-loader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "tzvi-core",
+ "tzvi-pe",
+ "windows-sys",
+]
+
+[[package]]
+name = "tzvi-mem"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "tzvi-pe"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "thiserror",
+]
+
+[[package]]
+name = "tzvi-pipeline"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "tempfile",
+ "tracing",
+ "tzvi-core",
+]
+
+[[package]]
+name = "tzvi-shader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "thiserror",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "tzvi-simd"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -647,93 +808,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
-name = "victory"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "memchr",
- "tempfile",
- "victory-core",
- "victory-formats",
- "victory-game",
- "victory-hle",
- "victory-loader",
- "victory-pe",
- "victory-shader",
- "walkdir",
- "windows-sys",
-]
-
-[[package]]
-name = "victory-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "tempfile",
- "thiserror",
- "toml",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "victory-formats"
+name = "vi-ref-formats"
 version = "0.1.0"
 
 [[package]]
-name = "victory-game"
-version = "0.1.0"
-dependencies = [
- "memchr",
- "thiserror",
- "tracing",
- "victory-core",
- "victory-formats",
- "victory-loader",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "victory-gpu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "mimalloc",
- "tempfile",
- "tracing",
- "victory-formats",
- "victory-pipeline",
- "victory-shader",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "victory-hle"
-version = "0.1.0"
-dependencies = [
- "opus-pure",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "victory-core",
- "victory-formats",
- "victory-gpu",
- "victory-loader",
- "victory-pe",
- "windows",
- "windows-core",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "victory-loader"
+name = "vi-ref-loader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -741,39 +820,9 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
- "victory-core",
- "victory-pe",
+ "tzvi-core",
+ "tzvi-pe",
  "windows-sys",
-]
-
-[[package]]
-name = "victory-pe"
-version = "0.1.0"
-dependencies = [
- "object",
- "thiserror",
-]
-
-[[package]]
-name = "victory-pipeline"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "tempfile",
- "tracing",
- "victory-core",
-]
-
-[[package]]
-name = "victory-shader"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "thiserror",
- "windows",
- "windows-sys",
- "zlib-rs",
 ]
 
 [[package]]

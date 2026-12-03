@@ -1,7 +1,7 @@
 # Wave64 programs on 32-lane hosts: two console lanes per host lane
 
-Status: implemented 2026-11-27 (`crates/victory-shader/src/fold.rs`), on by
-default (`VICTORY_WAVE_FOLDED=0` turns it off). See "Implementation" at the end.
+Status: implemented 2026-11-27 (`crates/tzvi-shader/src/fold.rs`), on by
+default (`TZVI_WAVE_FOLDED=0` turns it off). See "Implementation" at the end.
 
 ## Why
 
@@ -28,7 +28,7 @@ Measured on the opening cutscene (RTX 5070 Ti, 2026-11-27), shadow programs:
 | `CS_ShadowRenderTiledCascades*PPPC/CB`, `TiledMisc*PPPC` | APPROXIMATE |
 | `CS_GenerateShadowMasks_SampleHairScreenSpace` (2889c213, 888af37a) | refused |
 
-The reasons the exact form fails (`VICTORY_WAVE_WHY=1`): LDS shared by a
+The reasons the exact form fails (`TZVI_WAVE_WHY=1`): LDS shared by a
 group of more than 32 lanes, an LDS read and write in one lane-branch region,
 a lane mask used as data, `v_mbcnt`, `v_readlane`, a count or sum over the
 wave used as data, the first lane's number used as data.
@@ -77,7 +77,7 @@ APPROXIMATE forms are cheaper but wrong.
 
 1. A new backend `emit/folded.rs` beside `lower.rs`, used only for compute
    programs that `emit/mod.rs` would otherwise lower APPROXIMATE or refuse
-   (`VICTORY_WAVE_FOLDED=1` first; then by default for those).
+   (`TZVI_WAVE_FOLDED=1` first; then by default for those).
 2. Reuse the per-instruction value semantics of `lower.rs` (VALU/SALU math,
    memory, images) by calling them once per lane with that lane's operands;
    replace its structurisation and mask handling.
@@ -145,7 +145,7 @@ shader cache keys on the switch).
   barrier in a per-lane region keeps its fence only. Without this the opening
   cutscene's lights went dark and parts of a scene were missing; widening only
   the branches around barriers was not enough.
-- `VICTORY_WAVE_FOLDED_ONLY=<text>,...` (debugging) folds only containers
+- `TZVI_WAVE_FOLDED_ONLY=<text>,...` (debugging) folds only containers
   holding one of the texts (program names such as `CS_ShadowRender`).
 
 In game (opening cutscene, RTX 5070 Ti, Series S profile, 2026-11-27): the
@@ -153,8 +153,8 @@ staircase shadow edges on characters are gone; the card's busy share in the
 interview scenes (both at the 30 fps cap) was 54.1 % folded against 54.9 %
 without (18.0 against 18.3 ms per frame).
 
-Thread ids in groups of several host waves (`VICTORY_THREAD_TICKET`, on by
-default; from VIctory-NVIDIA 854f57f): NVIDIA fills 2-D groups from 16 x 2
+Thread ids in groups of several host waves (`TZVI_THREAD_TICKET`, on by
+default; from TZ-VI 854f57f): NVIDIA fills 2-D groups from 16 x 2
 tiles, so a wave's first flat id rounded down is not its base; programs with
 console lanes in such groups take their console threads from an LDS counter
 (`lower.rs` `wave_base`).
@@ -166,15 +166,15 @@ group barrier, loops with divergent exits, implicit VCC in VOP2/VOP3/DPP form,
 2D groups and a partial group), run on an RTX 5070 Ti, bit for bit against the
 console's semantics.
 
-Debugging: `VICTORY_WAVE_WHY=1` prints `WAVE64-FOLD` / `WAVE64-RETRY folded`
-lines; with `VICTORY_FOLD_DUMP=<folder>` the folded code is written there as
+Debugging: `TZVI_WAVE_WHY=1` prints `WAVE64-FOLD` / `WAVE64-RETRY folded`
+lines; with `TZVI_FOLD_DUMP=<folder>` the folded code is written there as
 text.
 
 ## Fixes from the beard (2026-11-28)
 
 The boat man's beard and the interviewer's curly hair came out in rectangular patches with
 folding on, whole with it off. Leaving `CS_HairTileClassify` (`bfad8c6743ac5977`) out of
-folding (`VICTORY_WAVE_FOLDED_SKIP=CS_HairTileClassify`) made the beard whole: the folded form
+folding (`TZVI_WAVE_FOLDED_SKIP=CS_HairTileClassify`) made the beard whole: the folded form
 of that program classified the hair tiles wrongly. Two faults, both general:
 
 - **A copy writing what the other copy reads.** `v_cmp_eq_i32 s[0:1], s0, v0` (the pick of the
@@ -196,3 +196,33 @@ its memory accesses swapped for values made from the thread's place, through the
 own folding). In game (HE2): the beard whole with everything folded, no trails on the arm.
 Title: 175 programs folded (173 before), the same 25,781 translated.
 
+
+## LDS in order across the lanes (`TZVI_EXACT64`)
+
+A folded group is one host warp of 32 threads, so the lowering gives its LDS accesses no
+barrier (`split_lds` is for groups of more than 32). The console's wave64 runs each LDS
+instruction on all 64 lanes before the next, and the reflections' programs exchange through
+LDS with no `s_barrier` at all (one wave a group): `CS_TemporalResolve1_Alpha` and
+`CS_TemporalResolve2_Opaque` load a tile with a halo into LDS in a lane loop and read their
+neighbours' texels right after it; `CS_RayPrePass_Opaque_SSR` zeroes a counter from lane 0, adds
+to it from every lane and reads it back. Neither DXIL nor the driver orders one thread's
+groupshared store before another thread's load without a barrier: NVIDIA's independent thread
+scheduling may run the lanes of a warp apart past divergent code, and the compiler may keep or
+move LDS values across code it takes for single-threaded. A neighbour read before its neighbour
+wrote gives last frame's or another tile's texel. The fold itself is exact for all three (the
+model below: same memory and LDS, word for word, on 64 random worlds each, with the lanes run in
+the console's order), so this ordering is what is left between the folded code and the console
+for the white specks and the grey wash of these programs folded (05d1c564), which put them on
+the wave-wide skip list. Not yet seen in game with the barriers.
+
+`TZVI_EXACT64=<hash prefix>,...` (or `1`: every program of the wave-wide skip list), off by
+default and part of the shader cache's key: a listed program no exact barrier-free form takes is
+folded with a group barrier before each LDS access in a block every lane runs and an LDS fence
+before the others (`lower::with_exact_lds`), and is never given an approximate form. A barrier
+of a one-warp group costs a few cycles; the fold itself doubles the work of a lane.
+
+Offline check: `oracle64.rs` runs a console program as one wave of 64 lanes and its folded form
+as one wave of 32 on the CPU (the ISA's EXEC, VCC, SCC, lane masks, DPP, `v_permlanex16`,
+`v_readlane`, `v_mbcnt`, LDS, memory), on random memory and group ids, and compares memory and
+LDS word for word (`refused_programs_fold_exactly`; the containers from
+`TZVI_EXACT64_SHADERS`, else the bench folder).

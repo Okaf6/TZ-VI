@@ -1,0 +1,25 @@
+[package]
+name = "tzvi-diff-formats"
+description = "Differential harness: tzvi-formats against vi-ref-formats."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tzvi-formats = { package = "tzvi-formats-rewrite", path = "../../crates/tzvi-formats-rewrite" }
+vi-ref-formats.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Direct3D_Dxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_LibraryLoader",
+] }
+
+[lints]
+workspace = true

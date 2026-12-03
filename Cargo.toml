@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*", "xtask", "reference/*", "diff/*"]
 # Fixtures are standalone crates built on demand by integration tests.
-exclude = ["tests/fixtures"]
+exclude = ["tests/fixtures", "reference/vi-ref-loader/tests/fixtures", "launcher"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,15 +13,18 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-victory-core = { path = "crates/victory-core" }
-victory-pe = { path = "crates/victory-pe" }
-victory-loader = { path = "crates/victory-loader" }
-victory-hle = { path = "crates/victory-hle" }
-victory-gpu = { path = "crates/victory-gpu" }
-victory-shader = { path = "crates/victory-shader" }
-victory-formats = { path = "crates/victory-formats" }
-victory-pipeline = { path = "crates/victory-pipeline" }
-victory-game = { path = "crates/victory-game" }
+tzvi-core = { path = "crates/tzvi-core" }
+tzvi-pe = { path = "crates/tzvi-pe" }
+tzvi-loader = { path = "crates/tzvi-loader" }
+tzvi-hle = { path = "crates/tzvi-hle" }
+tzvi-gpu = { path = "crates/tzvi-gpu" }
+tzvi-shader = { path = "crates/tzvi-shader" }
+tzvi-formats = { path = "crates/tzvi-formats" }
+tzvi-pipeline = { path = "crates/tzvi-pipeline" }
+tzvi-game = { path = "crates/tzvi-game" }
+tzvi-simd = { path = "crates/tzvi-simd" }
+tzvi-mem = { path = "crates/tzvi-mem" }
+vi-ref-formats = { path = "reference/vi-ref-formats" }
 
 # External crates
 anyhow = "1.0.104"
@@ -78,7 +81,10 @@ lto = "fat"
 codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p victory --features diagnostics`),
-# kept in its own folder so it does not evict the plain release build.
+# feature (`cargo build --profile diag -p tzvi --features diagnostics`),
+# kept in its own folder so it does not evict the plain release build. Fat LTO
+# still optimises the program as one unit; several codegen units let the
+# compile before it use every core.
 [profile.diag]
 inherits = "release"
+codegen-units = 16

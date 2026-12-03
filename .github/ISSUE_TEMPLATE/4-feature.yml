@@ -6,6 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        **Do not post game files, copyrighted footage, or links to either.** No attached game data, no gameplay or cutscene videos, no download links. Such posts are removed.
+        
         For a new feature or an improvement.
         Search the [open issues](../issues) first; if yours is there, add your logs to it instead.
   - type: textarea

@@ -1,18 +1,20 @@
-# VIctory-NVIDIA
+# TZ-VI
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that runs an Xbox Series title
-natively on Windows from files **you** supply. VIctory-NVIDIA is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
+TZ-VI is an emulator for Xbox Series X|S games on Windows PCs: it runs a game's own code natively and
+emulates the console's system and graphics, from files **you** supply. It began as a fork of
+VIctory. TZ-VI is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
 DLSS Frame Generation in place of the title's own upscaling, the Series X profile at a native 2560x1440, and fewer
 stalls at scene cuts.
 
-> **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
-> title. VIctory-NVIDIA is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA.
+> **This repository contains no game files, code or assets.** You need a game you own, dumped by you from your
+> own console, and we only give help for legally obtained and dumped games. TZ-VI is not affiliated with or
+> endorsed by Microsoft, by any game's developer or publisher, or by NVIDIA.
 > See [docs/asset-policy.md](docs/asset-policy.md).
 
 ## Where it stands
 
 Tested on one PC: Windows 11, Ryzen 7 7800X3D, 32 GB RAM, **RTX 4070 SUPER 12 GB**, NVMe SSD; the Xbox Series
-build **v1.0.2.1** of the title, Series X profile, 2560x1440 output, DLSS Quality. Frame times are the layer's
+the title's Xbox Series build, Series X profile, 2560x1440 output, DLSS Quality. Frame times are the layer's
 own count, in the opening scenes unless noted.
 
 | | Frame time |
@@ -26,11 +28,11 @@ own count, in the opening scenes unless noted.
 What is known to be wrong:
 
 - **No ray tracing.** The title traces its indirect light, reflections and lamp shadows in its own compute
-  shaders. They are off (`VICTORY_BVH_BUILDER=1` turns them on: about 3 fps and a broken picture today). An
+  shaders. They are off (`TZVI_BVH_BUILDER=1` turns them on: about 3 fps and a broken picture today). An
   estimate stands in for indirect light and for reflections of opaque surfaces: rooms are lit, but reflections
   are blurry, and in cutscenes they can still show the sky's bright colour.
 - **Left out:** the heat-haze / in-scattering pass (it smears blocks of pixels, also on water) and the decal
-  heap's defragmentation (5.6 ms of GPU a frame). `VICTORY_LEAVE_OUT` names them.
+  heap's defragmentation (5.6 ms of GPU a frame). `TZVI_LEAVE_OUT` names them.
 - **Hitches:** some single frames of 70-190 ms in cutscenes while the title streams.
 - **Frame rate:** the title runs at 30 fps. `-Fps 60` lets frames start every 1/60 s, but the layer itself costs
   about 33 ms a frame today, so it stays near 30. 60 fps is the goal.
@@ -42,7 +44,7 @@ What is known to be wrong:
 - An NVIDIA GeForce RTX GPU with a recent driver for DLSS (RTX 40 or later for Frame Generation, with
   hardware-accelerated GPU scheduling on). Any Direct3D 12 GPU with shader model 6.6 and mesh shaders runs the
   layer without DLSS.
-- **Your own dump** of the title's Xbox Series build v1.0.2.1 (the folder with `game_scarlett_master.exe`).
+- **Your own dump** of the title's Xbox Series build (the folder with `game_scarlett_master.exe`).
   Other builds may start, but the image patches (1440p output, FidelityFX path, frame rate) check every byte
   they change and leave a differing build alone.
 - [Rust](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`; rustup fetches it), and the
@@ -53,17 +55,17 @@ What is known to be wrong:
 ## Build
 
 ```powershell
-git clone https://github.com/trustno1-coder/VIctory-NVIDIA
-cd VIctory-NVIDIA
-cargo build --release --locked -p victory
+git clone https://codefloe.com/TrustNo1/Darner
+cd TZ-VI
+cargo build --release --locked -p tzvi
 ```
 
 The diagnostics build (frame timelines, captures, GPU timing) is optional:
-`cargo build --locked --profile diag -p victory --features diagnostics`.
+`cargo build --locked --profile diag -p tzvi --features diagnostics`.
 
 ## Set up
 
-1. **Point it at your copy.** Copy `victory.example.toml` to `victory.toml` (git-ignored) and set `game_dir` to
+1. **Point it at your copy.** Copy `tzvi.example.toml` to `tzvi.toml` (git-ignored) and set `game_dir` to
    your dump's folder. Keep your files **outside** this repository; the tools refuse otherwise.
 
    ```toml
@@ -73,21 +75,21 @@ The diagnostics build (frame timelines, captures, GPU timing) is optional:
 
 2. **DLSS (optional, recommended on RTX).** Download the Streamline SDK release from
    <https://github.com/NVIDIA-RTX/Streamline/releases> (tested: `streamline-sdk-v2.14.16.zip`; it comes under
-   NVIDIA's RTX SDK license, which you accept yourself), unpack it **outside** the repository, and point VIctory-NVIDIA
+   NVIDIA's RTX SDK license, which you accept yourself), unpack it **outside** the repository, and point TZ-VI
    at its `bin\x64` folder:
 
    ```powershell
-   [Environment]::SetEnvironmentVariable('VICTORY_STREAMLINE_DIR', 'D:\sdk\streamline-sdk-v2.14.16\bin\x64', 'User')
+   [Environment]::SetEnvironmentVariable('TZVI_STREAMLINE_DIR', 'D:\sdk\streamline-sdk-v2.14.16\bin\x64', 'User')
    ```
 
-   Check it without the title: `target\release\victory.exe upscaler-check --device` (and `--present` for Frame
+   Check it without the title: `target\release\TZ-VI.exe upscaler-check --device` (and `--present` for Frame
    Generation). Details: [docs/dlss.md](docs/dlss.md). Without Streamline the launcher runs without DLSS.
 
-3. **Translate the shaders ahead** (a few minutes, once per new build of VIctory-NVIDIA):
+3. **Translate the shaders ahead** (a few minutes, once per new build of TZ-VI):
 
    ```powershell
-   $env:VICTORY_HOST_WAVE = '32'   # NVIDIA runs 32-lane waves; leave it out on AMD
-   target\release\victory.exe shaders
+   $env:TZVI_HOST_WAVE = '32'   # NVIDIA runs 32-lane waves; leave it out on AMD
+   target\release\TZ-VI.exe shaders
    ```
 
 ## Run
@@ -104,47 +106,47 @@ The diagnostics build (frame timelines, captures, GPU timing) is optional:
 | `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
 | `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the title / the stock 3840x2160 output |
 | `-Build diag` | the diagnostics build |
-| `-More @{VICTORY_X='1'}` | add or override any switch |
+| `-More @{TZVI_X='1'}` | add or override any switch |
 
 Full screen: start the game, then run `.\scripts\fullscreen.ps1` in another window (borderless, the size of the
 monitor the game is on).
 
-Logs go to `%LOCALAPPDATA%\victory\logs`, saves to `%LOCALAPPDATA%\victory\data`. Close the game window to quit.
+Logs go to `%LOCALAPPDATA%\tzvi\logs`, saves to `%LOCALAPPDATA%\tzvi\data`. Close the game window to quit.
 
 ### Warming up (once per build or driver)
 
 The first run of a build compiles pipelines while playing and stutters. Runs write down every pipeline the title
-makes (`VICTORY_PIPELINE_BOOK=1`, set by the launcher); afterwards make them all ahead:
+makes (`TZVI_PIPELINE_BOOK=1`, set by the launcher); afterwards make them all ahead:
 
 ```powershell
-$env:VICTORY_HOST_WAVE = '32'
-target\release\victory.exe warm
+$env:TZVI_HOST_WAVE = '32'
+target\release\TZ-VI.exe warm
 ```
 
 The NVIDIA driver keeps its compiled pipelines **per program path**: a build run from another folder starts cold.
 
 ## Switches worth knowing
 
-Every `VICTORY_...` switch is described in a comment where the code reads it. The launcher's full set is in
-`scripts/play-nvidia.ps1`; these are the ones VIctory-NVIDIA added or changed:
+Every `TZVI_...` switch is described in a comment where the code reads it. The launcher's full set is in
+`scripts/play-nvidia.ps1`; these are the ones TZ-VI added or changed:
 
 | Switch | Launcher | What |
 |---|---|---|
-| `VICTORY_DLSS`, `VICTORY_DLSS_MODE` | `quality` | DLSS Super Resolution through the title's FidelityFX dispatch |
-| `VICTORY_FRAMEGEN` | off (`-FrameGen`) | DLSS Frame Generation, with the picture before the HUD tagged |
-| `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (image patched) |
-| `VICTORY_SOFT_VIEWS` | `copies` | the title's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
-| `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
-| `VICTORY_GPU_RO_SKIP`, `_CHECK` | on (`0` off), off | subtracts GPU-read-only (`PAGE_GRAPHICS_*`) sub-ranges from shader UAV write declarations; `_CHECK=1` keeps full ranges and warns if a GPU compare sees any write in them |
-| `VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |
-| `VICTORY_EARLY_DEPTH` | on | pixel programs keep the console's early depth test |
-| `VICTORY_PRELUDE_UPLOADS`, `VICTORY_SHOW_NEW_LATER`, `VICTORY_TABLED_REREAD` | on | texture upload order and slot changes (flicker, device losses) |
-| `VICTORY_SYNC_IN_PLACE`, `VICTORY_SPANS_QUICK`, `VICTORY_HEAP_SYNC_AT_SUBMIT` | on | cheaper descriptor-heap bookkeeping |
-| `VICTORY_PORT_CONSTANTS` | off | the title's constants heap read in place: less CPU, but on a 12 GB card the GPU then waits (slower overall) |
-| `VICTORY_SPARE_SCALE` | off | `--set VICTORY_SPARE_SCALE=1`: below 85% use and without memory pressure, cap empty texture blocks at 1/32 of the DXGI budget in whole 64 MiB blocks, with floors for the ripe target and eight staging blocks (up to 64); `0` keeps the old limit |
-| `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the title's own 30 fps setting patched to a higher rate |
-| `VICTORY_FRAME_INTERVAL_DRAWS` | off | with `VICTORY_FRAME_INTERVAL_MS` or `_US`: that rate only for frames of at least this many draws (500: the world), the title's own 30 for the opening animation, videos and menus, which are made for 30 |
-| `VICTORY_BVH_BUILDER` | off | the title's ray tracing (slow, broken) |
+| `TZVI_DLSS`, `TZVI_DLSS_MODE` | `quality` | DLSS Super Resolution through the title's FidelityFX dispatch |
+| `TZVI_FRAMEGEN` | off (`-FrameGen`) | DLSS Frame Generation, with the picture before the HUD tagged |
+| `TZVI_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (image patched) |
+| `TZVI_SOFT_VIEWS` | `copies` | the title's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
+| `TZVI_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
+| `TZVI_GPU_RO_SKIP`, `_CHECK` | on (`0` off), off | subtracts GPU-read-only (`PAGE_GRAPHICS_*`) sub-ranges from shader UAV write declarations; `_CHECK=1` keeps full ranges and warns if a GPU compare sees any write in them |
+| `TZVI_AMBIENT`, `TZVI_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |
+| `TZVI_EARLY_DEPTH` | on | pixel programs keep the console's early depth test |
+| `TZVI_PRELUDE_UPLOADS`, `TZVI_SHOW_NEW_LATER`, `TZVI_TABLED_REREAD` | on | texture upload order and slot changes (flicker, device losses) |
+| `TZVI_SYNC_IN_PLACE`, `TZVI_SPANS_QUICK`, `TZVI_HEAP_SYNC_AT_SUBMIT` | on | cheaper descriptor-heap bookkeeping |
+| `TZVI_PORT_CONSTANTS` | off | the title's constants heap read in place: less CPU, but on a 12 GB card the GPU then waits (slower overall) |
+| `TZVI_SPARE_SCALE` | off | `--set TZVI_SPARE_SCALE=1`: below 85% use and without memory pressure, cap empty texture blocks at 1/32 of the DXGI budget in whole 64 MiB blocks, with floors for the ripe target and eight staging blocks (up to 64); `0` keeps the old limit |
+| `TZVI_FRAME_INTERVAL_MS` | off | experimental: the title's own 30 fps setting patched to a higher rate |
+| `TZVI_FRAME_INTERVAL_DRAWS` | off | with `TZVI_FRAME_INTERVAL_MS` or `_US`: that rate only for frames of at least this many draws (500: the world), the title's own 30 for the opening animation, videos and menus, which are made for 30 |
+| `TZVI_BVH_BUILDER` | off | the title's ray tracing (slow, broken) |
 
 ## How it works, and the findings
 
@@ -166,25 +168,27 @@ checks the asset policy.
 A tree of other people's work with more on top; the history is kept, and commits taken from elsewhere name the
 commit and its author.
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors: the loader, the runtime
+- **VIctory** by Marvisak and its contributors: the loader, the runtime
   services, the Direct3D 12 back end and the shader recompiler.
-- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** and the people whose pull requests it carries.
-- **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**: the submission line, write
+- **fxceless/victory-fork** and the people whose pull requests it carries.
+- **avatarmanz/VIctory-7900XTX**: the submission line, write
   guards, relay and much of the speed work this fork starts from.
-- **[codec-d/cool_fox](https://github.com/codec-d/cool_fox)**: the base this fork was taken from.
-- **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: native 1440p output, the FidelityFX path on Series X,
+- **codec-d/cool_fox**: the base this fork was taken from.
+- **DexNom/VIctory**: native 1440p output, the FidelityFX path on Series X,
   ray tracing fixes.
-- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**: the light estimate, renderer
+- **Belobug/VIctory-Belobug-AMD**: the light estimate, renderer
   ports (constants heap in place, heap records), texture upload order, the frame rate switch; ported commits name
   their source.
-- **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**, **[myokex/victory-amd](https://github.com/myokex/victory-amd)**
+- **FQY55kai/ZJOU-TZVI**, **myokex/victory-amd**
   (with Spexivus, joroyt and tightfall), Joshua Odom, **Geckomacabre** and **cxy0072019-sketch**.
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same title behaves under another
-  layer; no code of it is here.
+  layer. One part was ported from it (the decoder and emulation of console-only CPU instructions,
+  `crates/tzvi-loader/src/console_insn.rs`); its licence does not combine with this project's, so
+  that part is to be replaced or removed.
 - NVIDIA Streamline, DLSS and Reflex are NVIDIA's; they are loaded at run time from a folder you supply.
 - Much of this fork's code was written with [Claude Code](https://claude.com/claude-code).
 
 ## License
 
-GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not covered is named in
+GPL-3.0-or-later, as TZ-VI. See [LICENSE](LICENSE); the one file that is not covered is named in
 [docs/asset-policy.md](docs/asset-policy.md).

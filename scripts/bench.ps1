@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Runs the title unattended with the diagnostics build (through `victory play`,
+Runs the title unattended with the diagnostics build (through `tzvi play`,
 the launcher's own settings), drives the menus into the world and summarises
 frame times, so runs on different machines or with different switches can be
 compared.
@@ -19,14 +19,27 @@ The frame rates are of frames the title renders (presents): the frame line's
 fps and the frame log's lengths count the title's own presents, so frames
 made by DLSS frame generation are not in them (the summary says how many it
 showed, and -FrameGen off, the default, keeps it off). The frame log
-(`victory_gpu::framelog: frame times`) is a line every 5 s with every frame's
+(`tzvi_gpu::framelog: frame times`) is a line every 5 s with every frame's
 length in tenths of a millisecond, written by diagnostics builds only.
 
-The title is started as `victory play <exe> --dlss .. --set ..`: the
+Smoothness and flicker, for what frame times do not show (a run with a good
+median and p99 can still stop for 300 ms twice a minute, or show a wrong
+frame on time). Diagnostics builds write a `smoothness:` line a second
+(host/smooth.rs: every present we issue stamped, gaps over 150 ms counted as
+pauses, over 50 ms and twice the running median as hitches, the mean
+frame-to-frame change, and DXGI's own statistics of when frames reached the
+screen); the summary gives pauses and hitches per minute, the longest gap,
+the variability and the ten worst gaps (seconds into the run, to line up
+with the log). With -Flicker (TZVI_FLICKER_DETECT=1) every presented
+frame is also shrunk on the card and judged (host/flicker.rs): A-B-A
+flicker, black flashes and frozen frames per minute, the ten worst events,
+and their frames as PGMs in the run folder's flicker\.
+
+The title is started as `tzvi play <exe> --dlss .. --set ..`: the
 launcher's settings (ray tracing, the pipeline book, ...) with the options
-below on top. `play` clears every other VICTORY_* variable, so the run's own
+below on top. `play` clears every other TZVI_* variable, so the run's own
 (keys file, capture folder) go through --set. The F1 menu's saved choices
-(%LOCALAPPDATA%\victory\victory-settings.txt) would override --dlss, the
+(%LOCALAPPDATA%\tzvi\tzvi-settings.txt) would override --dlss, the
 frame generation options and the resolution: the script stops when they
 differ from what it was asked for (-AllowMenuFile runs anyway); other saved
 switches are listed in the summary's notes. What `play` finally used (its log
@@ -47,17 +60,17 @@ profile), and its data folder then holds a save to start later runs from
 (-Seed <run folder>\data).
 
 Needs the diagnostics build (scripted keys, frame capture):
-    cargo build --profile diag -p victory --features diagnostics
+    cargo build --profile diag -p tzvi --features diagnostics
 or pass -Build.
 
 .EXAMPLE
 .\scripts\bench.ps1 -Label baseline
-.\scripts\bench.ps1 -Label no-opt -Switches @{ VICTORY_SHADER_OPT = '0' }
+.\scripts\bench.ps1 -Label no-opt -Switches @{ TZVI_SHADER_OPT = '0' }
 .\scripts\bench.ps1 -Compare <run folder>,<run folder>
 
 .EXAMPLE
 # The same walk in every run, from the world's first frame: 5 s ahead, turn
-# right for 2 s, 6 s ahead (VICTORY_KEYS_FROM=world).
+# right for 2 s, 6 s ahead (TZVI_KEYS_FROM=world).
 .\scripts\bench.ps1 -Label walk -Route '5-10:W,10-12:L,12-18:W'
 
 .EXAMPLE
@@ -78,25 +91,29 @@ or pass -Build.
 param(
     # A name for the run folder and the summary.
     [string]$Label = 'run',
-    # Switches for this run: @{ VICTORY_RELAY = '0' }, or 'VICTORY_RELAY=0'
+    # Switches for this run: @{ TZVI_RELAY = '0' }, or 'TZVI_RELAY=0'
     # (several as a list), which also passes through `powershell -File`.
     # A comma after a value, with no '=' in what follows, is part of the value ('A=1,2,3');
     # ';' always separates.
-    # They go to `victory play --set`, after the options below (they win).
+    # They go to `tzvi play --set`, after the options below (they win).
     [object]$Switches = @{},
-    # The title's own ray tracing (VICTORY_BVH_BUILDER=1/0); default: as
+    # The title's own ray tracing (TZVI_BVH_BUILDER=1/0); default: as
     # `play` has it (on).
     [ValidateSet('default', 'on', 'off')][string]$RayTracing = 'default',
     # DLSS in place of the title's upscaling (`play --dlss`); off or quality
-    # for the baseline. Needs NVIDIA's files (`victory get-dlss`) unless off.
+    # for the baseline. Needs NVIDIA's files (`tzvi get-dlss`) unless off.
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'quality',
     # DLSS frame generation: off (not even made ready: `--no-framegen-ready`),
     # ready (made ready, off: `play`'s own start), or 2 to 6 (frames shown for
     # each one rendered; the fps reported stay the rendered ones).
     [ValidateSet('off', 'ready', '2', '3', '4', '5', '6')][string]$FrameGen = 'off',
-    # VICTORY_PIPELINE_BOOK: write down the pipelines the title makes (for
-    # `victory warm`).
+    # TZVI_PIPELINE_BOOK: write down the pipelines the title makes (for
+    # `tzvi warm`).
     [ValidateSet('on', 'off')][string]$PipelineBook = 'on',
+    # Flicker detection (TZVI_FLICKER_DETECT=1): each presented frame shrunk
+    # on the card and judged for flicker, black flashes and frozen frames; the
+    # frames of the first events go to the run folder's flicker\.
+    [switch]$Flicker,
     # Run although the F1 menu's saved choices differ from these options.
     [switch]$AllowMenuFile,
     # Seconds measured, after -Warmup, from the world's first frame.
@@ -109,7 +126,7 @@ param(
     [switch]$SkipCutscenes,
     # A route walked in the world: a file of lines `<seconds>:<key>` or
     # `<from>-<to>:<key>` (`#` starts a comment), or such entries separated by
-    # commas. It goes to VICTORY_KEYS with VICTORY_KEYS_FROM=world, so the
+    # commas. It goes to TZVI_KEYS with TZVI_KEYS_FROM=world, so the
     # seconds count from the world's first frame (builds without that switch
     # count them from when input starts). Keys: W/A/S/D move, I/J/K/L turn the
     # camera, Enter is A. Its text's hash is in the summary.
@@ -137,7 +154,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$victory = Join-Path $root 'target\diag\victory.exe'
+$tzvi = Join-Path $root 'target\diag\TZ-VI.exe'
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 if ($Switches -isnot [hashtable]) {
     $table = @{}
@@ -168,20 +185,25 @@ $metrics = @(
     @{ key = 'making'; head = 'being made' }
 )
 $fields = 'fps', 'ms', 'prep', 'copyms', 'texms', 'gpu', 'back', 'draws', 'dropped', 'making'
-# The 5-second frame line (victory_gpu::host, Meter::frame; its numbers are those of the last
-# second's frames, and its text goes on after "being made)").
-$lineRe = [regex]('^(?<ts>\S+Z)\s+INFO victory_gpu::host: (?<fps>[\d.]+) fps, (?<ms>[\d.]+) ms/frame ' +
+# The 5-second frame line (tzvi_gpu::host, Meter::frame; its numbers are those of the last
+# second's frames, and its text goes on after "being made)"). Builds since the TZ-VI rename
+# say "dropped N draws or dispatches", older ones "dropped N without a host pipeline".
+$lineRe = [regex]('^(?<ts>\S+Z)\s+INFO tzvi_gpu::host: (?<fps>[\d.]+) fps, (?<ms>[\d.]+) ms/frame ' +
     '\((?<prep>[\d.]+) preparing: copies (?<copyms>[\d.]+) ms [\d.]+ MB, textures (?<texms>[\d.]+) ms [\d.]+ MB; ' +
     '(?<gpu>[\d.]+) on the GPU; (?<back>[\d.]+) copying back [\d.]+ MB\), (?<draws>\d+) draws/frame, ' +
-    'dropped (?<dropped>\d+) without a host pipeline \((?<making>\d+) being made\)')
+    'dropped (?<dropped>\d+) (?:without a host pipeline|draws or dispatches) \((?<making>\d+) being made\)')
 $worldDraws = 500
 # The frame log's line of every frame's length (diagnostics builds).
 # (host.rs `FrameTimes::line`: every 5 s, lengths in tenths of a millisecond.)
-$timesRe = [regex]'^(?<ts>\S+Z)\s+INFO victory_gpu::framelog: frame times: .*?; each \(0\.1 ms\): (?<each>[\d ]+)'
+$timesRe = [regex]'^(?<ts>\S+Z)\s+INFO tzvi_gpu::framelog: frame times: .*?; each \(0\.1 ms\): (?<each>[\d ]+)'
 # DLSS and frame generation, once a second (streamline.rs `line`): to check the run had what was asked.
-$dlssRe = [regex]'^(?<ts>\S+Z)\s+INFO victory_gpu::streamline: DLSS per frame: (?<up>[\d.]+) upscalings by DLSS'
-$fgRe = [regex]('^(?<ts>\S+Z)\s+INFO victory_gpu::streamline: DLSS Frame Generation: (?<on>\d+) presents with it on, ' +
+$dlssRe = [regex]'^(?<ts>\S+Z)\s+INFO tzvi_gpu::streamline: DLSS per frame: (?<up>[\d.]+) upscalings by DLSS'
+$fgRe = [regex]('^(?<ts>\S+Z)\s+INFO tzvi_gpu::streamline: DLSS Frame Generation: (?<on>\d+) presents with it on, ' +
     '(?<off>\d+) off, (?<shown>\d+) frames shown by it')
+# Smoothness and flicker, about once a second (host/smooth.rs, host/flicker.rs): `name=value` fields,
+# `t` the seconds since the first present, `events` a list of `<t>:<ms or kind>:<p|h or tiles>`.
+$smoothRe = [regex]'^(?<ts>\S+Z)\s+INFO \S+: smoothness: (?<kv>t=.*)$'
+$flickerRe = [regex]'^(?<ts>\S+Z)\s+INFO \S+: flicker: (?<kv>t=.*)$'
 # Frame lines are grouped by draws: scenes of different weight differ more
 # than switches do, so runs are compared band by band.
 $bands = @(@(500, 2000), @(2000, 3000), @(3000, 4500), @(4500, 7000), @(7000, [int]::MaxValue))
@@ -250,6 +272,72 @@ function Get-Percentile([double[]]$values, [double]$p) {
     return $sorted[[int][math]::Min($sorted.Count - 1, [math]::Ceiling($p * $sorted.Count) - 1)]
 }
 
+# A smoothness or flicker line's `name=value` fields.
+function Read-Fields([string]$text) {
+    $kv = @{}
+    foreach ($token in ($text.Trim() -split '\s+')) {
+        $k, $v = $token -split '=', 2
+        if ($null -ne $v) { $kv[$k] = $v }
+    }
+    return $kv
+}
+
+# A field's number, or $null ('-': not known).
+function Get-Num($value) {
+    $d = 0.0
+    if ($null -ne $value -and [double]::TryParse("$value", [Globalization.NumberStyles]::Float, $invariant, [ref]$d)) { return $d }
+    return $null
+}
+
+# The sum of a field over lines, the fields not known left out.
+function Get-FieldSum($lines, [string]$name) {
+    $values = @($lines | ForEach-Object { Get-Num $_.f[$name] } | Where-Object { $null -ne $_ })
+    if (-not $values.Count) { return $null }
+    return ($values | Measure-Object -Sum).Sum
+}
+
+function Get-FieldMax($lines, [string]$name) {
+    $values = @($lines | ForEach-Object { Get-Num $_.f[$name] } | Where-Object { $null -ne $_ })
+    if (-not $values.Count) { return $null }
+    return ($values | Measure-Object -Maximum).Maximum
+}
+
+# Minutes the lines cover: from the first one's `t` to the last's, and the second before the first.
+function Get-Minutes($lines) {
+    if (-not $lines.Count) { return $null }
+    $t0 = Get-Num $lines[0].f['t']
+    $t1 = Get-Num $lines[-1].f['t']
+    if ($null -eq $t0 -or $null -eq $t1) { return $null }
+    return ($t1 - $t0 + 1) / 60
+}
+
+# The events a line names, each with its seconds into the run (from the log's first line): the line's
+# own time less its `t`, plus the event's.
+function Get-Events($lines, [datetime]$start) {
+    foreach ($l in $lines) {
+        $tl = Get-Num $l.f['t']
+        $list = $l.f['events']
+        if ($null -eq $tl -or -not $list -or $list -eq '-') { continue }
+        foreach ($e in ($list -split ',')) {
+            $p = $e -split ':'
+            if ($p.Count -lt 3) { continue }
+            $te = Get-Num $p[0]
+            if ($null -eq $te) { continue }
+            [pscustomobject]@{
+                s     = [math]::Round(($l.at.AddSeconds($te - $tl) - $start).TotalSeconds, 1)
+                raw   = $p[1]
+                value = Get-Num $p[1]
+                tag   = $p[2]
+            }
+        }
+    }
+}
+
+function Get-PerMinute($count, $minutes) {
+    if ($null -eq $count -or -not $minutes) { return $null }
+    return [math]::Round($count / $minutes, 2)
+}
+
 function Get-Median([double[]]$values) {
     if ($values.Count -eq 0) { return $null }
     $sorted = [double[]]($values | Sort-Object)
@@ -260,7 +348,7 @@ function Get-Median([double[]]$values) {
 
 # Reads a run folder's log and writes summary.json and summary.md.
 function Write-Summary([string]$dir, [hashtable]$facts) {
-    $log = Join-Path $dir 'victory.log'
+    $log = Join-Path $dir 'tzvi.log'
     $rows = New-Object System.Collections.Generic.List[object]
     $untranslated = @{}
     $refused = @{}
@@ -268,8 +356,17 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
     $times = New-Object System.Collections.Generic.List[object]
     $dlssLines = New-Object System.Collections.Generic.List[object]
     $fgLines = New-Object System.Collections.Generic.List[object]
+    $smoothLines = New-Object System.Collections.Generic.List[object]
+    $flickerLines = New-Object System.Collections.Generic.List[object]
     $first = $null
-    foreach ($raw in [System.IO.File]::ReadLines($log)) {
+    # Opened sharing writes: a title that did not exit when stopped still holds
+    # its log open, and ReadLines then threw and the run had no summary (2 of
+    # 18 walking runs, 2026-11-30).
+    $stream = [System.IO.FileStream]::new($log, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+    $reader = [System.IO.StreamReader]::new($stream)
+    $logLines = New-Object System.Collections.Generic.List[string]
+    try { while ($null -ne ($l = $reader.ReadLine())) { $logLines.Add($l) } } finally { $reader.Dispose() }
+    foreach ($raw in $logLines) {
         # A log written with colours (no NO_COLOR) reads the same.
         $line = $raw -replace "$([char]27)\[[0-9;]*m", ''
         if (-not $first -and $line -match '^(\S+Z)\s') { $first = [datetime]::Parse($Matches[1], $invariant).ToUniversalTime() }
@@ -300,6 +397,22 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
             })
             continue
         }
+        $s = $smoothRe.Match($line)
+        if ($s.Success) {
+            $smoothLines.Add([pscustomobject]@{
+                at = [datetime]::Parse($s.Groups['ts'].Value, $invariant).ToUniversalTime()
+                f  = Read-Fields $s.Groups['kv'].Value
+            })
+            continue
+        }
+        $fk = $flickerRe.Match($line)
+        if ($fk.Success) {
+            $flickerLines.Add([pscustomobject]@{
+                at = [datetime]::Parse($fk.Groups['ts'].Value, $invariant).ToUniversalTime()
+                f  = Read-Fields $fk.Groups['kv'].Value
+            })
+            continue
+        }
         $m = $lineRe.Match($line)
         if ($m.Success) {
             $row = [ordered]@{ at = [datetime]::Parse($m.Groups['ts'].Value, $invariant).ToUniversalTime() }
@@ -317,6 +430,8 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
     $window = @()
     $dlssWin = @()
     $fgWin = @()
+    $smoothWin = @()
+    $flickerWin = @()
     $frameTimes = [double[]]@()
     $load = [ordered]@{}
     if ($world) {
@@ -328,6 +443,8 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
         $frameTimes = [double[]]@($times | Where-Object { $_.at -ge $from -and $_.at -le $to } | ForEach-Object { $_.each })
         $dlssWin = @($dlssLines | Where-Object { $_.at -ge $from -and $_.at -le $to })
         $fgWin = @($fgLines | Where-Object { $_.at -ge $from -and $_.at -le $to })
+        $smoothWin = @($smoothLines | Where-Object { $_.at -ge $from -and $_.at -le $to })
+        $flickerWin = @($flickerLines | Where-Object { $_.at -ge $from -and $_.at -le $to })
         $samplesPath = Join-Path $dir 'samples.csv'
         if (Test-Path -LiteralPath $samplesPath) {
             $samples = @(Import-Csv -LiteralPath $samplesPath | Where-Object {
@@ -387,6 +504,67 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
     $fgOn = ($fgWin | Measure-Object -Property on -Sum).Sum
     $fgOff = ($fgWin | Measure-Object -Property off -Sum).Sum
     $fgShown = ($fgWin | Measure-Object -Property shown -Sum).Sum
+    # Pauses, hitches and their variability (smoothness lines), flicker (flicker lines, with -Flicker).
+    $smooth = $null
+    if ($smoothWin.Count) {
+        $minutes = Get-Minutes $smoothWin
+        $presents = Get-FieldSum $smoothWin 'presents'
+        $pauses = Get-FieldSum $smoothWin 'pauses'
+        $hitches = Get-FieldSum $smoothWin 'hitches'
+        # The mean frame-to-frame change, weighed by each line's presents.
+        $weighed = ($smoothWin | ForEach-Object {
+            $v = Get-Num $_.f['var_ms']; $n = Get-Num $_.f['presents']
+            if ($null -ne $v -and $null -ne $n) { $v * $n }
+        } | Measure-Object -Sum).Sum
+        $displayWin = @($smoothWin | Where-Object { $_.f['display'] -eq 'dxgi' })
+        $start = if ($first) { $first } else { $smoothWin[0].at }
+        $gaps = @(Get-Events $smoothWin $start | Sort-Object value -Descending | Select-Object -First 10 | ForEach-Object {
+            [ordered]@{ s = $_.s; ms = $_.value; kind = $(if ($_.tag -eq 'p') { 'pause' } else { 'hitch' }) } })
+        $smooth = [ordered]@{
+            lines              = $smoothWin.Count
+            minutes            = if ($minutes) { [math]::Round($minutes, 2) } else { $null }
+            presents           = $presents
+            title_frames       = Get-FieldSum $smoothWin 'title_frames'
+            repeated           = Get-FieldSum $smoothWin 'repeated'
+            generated          = Get-FieldSum $smoothWin 'generated'
+            pauses             = $pauses
+            pauses_per_min     = Get-PerMinute $pauses $minutes
+            hitches            = $hitches
+            hitches_per_min    = Get-PerMinute $hitches $minutes
+            longest_gap_ms     = Get-FieldMax $smoothWin 'longest_ms'
+            variability_ms     = if ($presents -and $null -ne $weighed) { [math]::Round($weighed / $presents, 2) } else { $null }
+            display_lines      = $displayWin.Count
+            display_longest_ms = Get-FieldMax $displayWin 'display_longest_ms'
+            held_refreshes     = Get-FieldSum $displayWin 'held'
+            dropped_presents   = Get-FieldSum $displayWin 'dropped'
+            worst              = $gaps
+        }
+    }
+    $flicker = $null
+    if ($flickerWin.Count) {
+        $minutes = Get-Minutes $flickerWin
+        $start = if ($first) { $first } else { $flickerWin[0].at }
+        $kinds = @{ f = 'flicker'; b = 'black flash'; z = 'frozen' }
+        # The worst: most tiles first (a frozen frame names none).
+        $worst = @(Get-Events $flickerWin $start | Sort-Object @{ Expression = { [double]$_.tag }; Descending = $true }, s |
+            Select-Object -First 10 | ForEach-Object { [ordered]@{ s = $_.s; kind = $kinds[$_.raw]; tiles = [int]$_.tag } })
+        $counts = @{}
+        foreach ($n in 'frames', 'judged', 'skipped', 'flicker', 'black', 'frozen') { $counts[$n] = Get-FieldSum $flickerWin $n }
+        $flicker = [ordered]@{
+            lines          = $flickerWin.Count
+            minutes        = if ($minutes) { [math]::Round($minutes, 2) } else { $null }
+            frames         = $counts.frames
+            judged         = $counts.judged
+            skipped        = $counts.skipped
+            flicker        = $counts.flicker
+            flicker_per_min = Get-PerMinute $counts.flicker $minutes
+            black          = $counts.black
+            black_per_min  = Get-PerMinute $counts.black $minutes
+            frozen         = $counts.frozen
+            frozen_per_min = Get-PerMinute $counts.frozen $minutes
+            worst          = $worst
+        }
+    }
     $asked = $facts.config
     if ($asked -and $window.Count) {
         if ($asked.dlss -eq 'off' -and $dlssUp -gt 0.5) { $notes.Add('DLSS was asked off but the log shows it upscaling') }
@@ -426,6 +604,8 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
         low01_fps       = if ($p999) { [math]::Round(1000 / $p999, 1) } else { $null }
         dlss_upscalings_per_frame = $dlssUp
         framegen        = [ordered]@{ presents_on = $fgOn; presents_off = $fgOff; frames_shown = $fgShown }
+        smoothness      = $smooth
+        flicker         = $flicker
         bands           = @($bandRows)
         load            = $load
         untranslated    = $untranslated.Count
@@ -469,6 +649,38 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
     } else {
         $md.Add('- p99 frame time: - (no frame times in the log; the frame log is on by default in diagnostics builds)')
     }
+    if ($smooth) {
+        $md.Add('- smoothness: ' + (Format-Number $smooth.pauses_per_min) + ' pauses (gaps over 150 ms) a minute, ' +
+            (Format-Number $smooth.hitches_per_min) + ' hitches (over 50 ms and twice the median) a minute, longest gap ' +
+            (Format-Number $smooth.longest_gap_ms) + ' ms, frame-to-frame variability ' + (Format-Number $smooth.variability_ms) +
+            ' ms; ' + (Format-Number $smooth.presents) + ' presents (' + (Format-Number $smooth.title_frames) + ' title frames, ' +
+            (Format-Number $smooth.repeated) + ' repeated, ' + (Format-Number $smooth.generated) + ' generated by the swap chain)')
+        if ($smooth.display_lines) {
+            $md.Add('- on the screen (DXGI, ' + $smooth.display_lines + ' of ' + $smooth.lines + ' lines): longest ' +
+                (Format-Number $smooth.display_longest_ms) + ' ms between new images, ' + (Format-Number $smooth.held_refreshes) +
+                ' refreshes held, ' + (Format-Number $smooth.dropped_presents) + ' presents dropped')
+        } else {
+            $md.Add('- on the screen: - (DXGI gave no frame statistics)')
+        }
+        if ($smooth.worst.Count) {
+            $md.Add('- worst gaps (s into the run: ms): ' + (($smooth.worst | ForEach-Object {
+                (Format-Number $_.s) + ': ' + (Format-Number $_.ms) + ' (' + $_.kind + ')' }) -join ', '))
+        }
+    } else {
+        $md.Add('- smoothness: - (no smoothness lines; diagnostics builds write them unless TZVI_SMOOTHNESS=0)')
+    }
+    if ($flicker) {
+        $md.Add('- flicker: ' + (Format-Number $flicker.flicker_per_min) + ' A-B-A events a minute, ' +
+            (Format-Number $flicker.black_per_min) + ' black flashes a minute, ' + (Format-Number $flicker.frozen_per_min) +
+            ' frozen frames a minute (' + (Format-Number $flicker.frames) + ' frames read, ' + (Format-Number $flicker.judged) +
+            ' judged, ' + (Format-Number $flicker.skipped) + ' skipped)')
+        if ($flicker.worst.Count) {
+            $md.Add('- worst flicker (s into the run: kind, tiles of 144; frames in flicker\): ' + (($flicker.worst | ForEach-Object {
+                (Format-Number $_.s) + ': ' + $_.kind + ', ' + $_.tiles }) -join '; '))
+        }
+    } elseif ($facts.config -and $facts.config.flicker_detect -eq 'on') {
+        $md.Add('- flicker: - (asked for, but no flicker lines in the window)')
+    }
     $md.Add('- by draws per frame (median frame line; IQR of ms/frame; frame lines): ' +
         (($bandRows | Where-Object { $_.lines } | ForEach-Object {
             (Format-Band @($_.from, $_.to)) + ' ' + (Format-Number $_.fps) + ' fps (' + (Format-Number $_.ms) +
@@ -510,21 +722,21 @@ if ($From) {
 if ($Build) {
     Push-Location $root
     try {
-        cargo build --profile diag -p victory --features diagnostics
+        cargo build --profile diag -p tzvi --features diagnostics
         if ($LASTEXITCODE -ne 0) { throw 'build failed' }
     } finally { Pop-Location }
 }
-if (-not (Test-Path $victory)) {
-    throw "no diagnostics build at $victory (cargo build --profile diag -p victory --features diagnostics, or -Build)"
+if (-not (Test-Path $tzvi)) {
+    throw "no diagnostics build at $tzvi (cargo build --profile diag -p tzvi --features diagnostics, or -Build)"
 }
 
-# The configuration as `victory config` resolves it (victory.toml and the
-# VICTORY_*_DIR variables).
+# The configuration as `tzvi config` resolves it (tzvi.toml and the
+# TZVI_*_DIR variables).
 Push-Location $root
-try { $config = & $victory config } finally { Pop-Location }
+try { $config = & $tzvi config } finally { Pop-Location }
 # A configured folder inside the repository (docs/asset-policy.md): stop.
 $violation = @($config | Where-Object { "$_" -match 'POLICY VIOLATION' })
-if ($violation.Count) { throw ('victory config: ' + ($violation -join '; ')) }
+if ($violation.Count) { throw ('tzvi config: ' + ($violation -join '; ')) }
 function Get-ConfigPath([string]$name) {
     foreach ($line in $config) {
         if ($line -match "^$name\s*:\s*(.+?)(\s+\(does not exist\))?$") { return $Matches[1] }
@@ -535,7 +747,7 @@ $gameDir = Get-ConfigPath 'game_dir'
 $cacheDir = Get-ConfigPath 'cache_dir'
 $dataDir = Get-ConfigPath 'data_dir'
 if (-not $Exe) {
-    if (-not $gameDir -or $gameDir -eq '(not set)') { throw 'no game_dir configured (victory.toml or VICTORY_GAME_DIR), and no -Exe' }
+    if (-not $gameDir -or $gameDir -eq '(not set)') { throw 'no game_dir configured (tzvi.toml or TZVI_GAME_DIR), and no -Exe' }
     $exes = @(Get-ChildItem -LiteralPath $gameDir -Filter '*.exe' -File)
     if ($exes.Count -ne 1) { throw "game_dir holds $($exes.Count) executables; name one with -Exe" }
     $Exe = $exes[0].FullName
@@ -543,7 +755,7 @@ if (-not $Exe) {
 if (-not $Seed) { $Seed = $dataDir }
 if (-not $Out) {
     # Beside cache_dir, not in it: a run's data folder inside cache_dir is
-    # refused by `victory` (the cache may be deleted at any time).
+    # refused by `tzvi` (the cache may be deleted at any time).
     $Out = Join-Path (Split-Path -Parent $cacheDir) ('bench\{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), ($Label -replace '[^\w.-]', '_'))
 }
 # The run folder holds the title's log, frames and saves: never in the repository.
@@ -556,8 +768,8 @@ $frames = Join-Path $Out 'frames'
 $runData = Join-Path $Out 'data'
 $keys = Join-Path $Out 'keys.txt'
 # Logs go to stderr; stdout has the loader's few plain lines.
-$log = Join-Path $Out 'victory.log'
-$stdout = Join-Path $Out 'victory.out.txt'
+$log = Join-Path $Out 'tzvi.log'
+$stdout = Join-Path $Out 'tzvi.out.txt'
 $stdin = Join-Path $Out 'stdin.txt'
 New-Item -ItemType Directory -Force -Path $frames | Out-Null
 New-Item -ItemType File -Force -Path $keys | Out-Null
@@ -570,18 +782,23 @@ if ($FirstBoot) {
     throw "the seed data folder $Seed does not exist (no saves yet? run once with -FirstBoot)"
 }
 
-# What `victory play` is asked: the options, then -Switches (a later --set wins). `play` clears the other
-# VICTORY_* variables, so the run's own go here (VICTORY_DATA_DIR is one it keeps: set below).
+# What `tzvi play` is asked: the options, then -Switches (a later --set wins). `play` clears the other
+# TZVI_* variables, so the run's own go here (TZVI_DATA_DIR is one it keeps: set below).
 $playSet = [ordered]@{
-    VICTORY_KEYS_FILE     = $keys
-    VICTORY_CAPTURE       = $frames
-    VICTORY_PIPELINE_BOOK = $(if ($PipelineBook -eq 'on') { '1' } else { '0' })
+    TZVI_KEYS_FILE     = $keys
+    TZVI_CAPTURE       = $frames
+    TZVI_PIPELINE_BOOK = $(if ($PipelineBook -eq 'on') { '1' } else { '0' })
 }
-if ($RayTracing -ne 'default') { $playSet['VICTORY_BVH_BUILDER'] = $(if ($RayTracing -eq 'on') { '1' } else { '0' }) }
+if ($RayTracing -ne 'default') { $playSet['TZVI_BVH_BUILDER'] = $(if ($RayTracing -eq 'on') { '1' } else { '0' }) }
 if ($FrameGen -eq 'off') {
     # (Over what the F1 menu's file may hold; the file itself is checked below.)
-    $playSet['VICTORY_FRAMEGEN'] = '0'
-    $playSet['VICTORY_FRAMEGEN_X'] = '0'
+    $playSet['TZVI_FRAMEGEN'] = '0'
+    $playSet['TZVI_FRAMEGEN_X'] = '0'
+}
+if ($Flicker) {
+    $playSet['TZVI_FLICKER_DETECT'] = '1'
+    # (The run folder, checked above to be outside the repository: the frames are the game's.)
+    $playSet['TZVI_FLICKER_DIR'] = Join-Path $Out 'flicker'
 }
 $routeHash = $null
 if ($Route) {
@@ -591,10 +808,10 @@ if ($Route) {
     foreach ($e in $entries) {
         if ($e -notmatch '^\d+(\.\d+)?(-\d+(\.\d+)?)?:\w+$') { throw "-Route: '$e' is not <seconds>:<key> or <from>-<to>:<key>" }
     }
-    $playSet['VICTORY_KEYS'] = $entries -join ','
-    $playSet['VICTORY_KEYS_FROM'] = 'world'
+    $playSet['TZVI_KEYS'] = $entries -join ','
+    $playSet['TZVI_KEYS_FROM'] = 'world'
     $sha = [Security.Cryptography.SHA256]::Create()
-    $routeHash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($playSet['VICTORY_KEYS'])) | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') })
+    $routeHash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($playSet['TZVI_KEYS'])) | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') })
 }
 foreach ($k in $Switches.Keys) { $playSet[$k] = [string]$Switches[$k] }
 $playArgs = @('play', "`"$Exe`"", '--dlss', $Dlss)
@@ -606,37 +823,38 @@ $config = [ordered]@{
     dlss             = $Dlss
     frame_generation = $FrameGen
     pipeline_book    = $PipelineBook
+    flicker_detect   = $(if ($Flicker) { 'on' } else { 'off' })
     route            = $(if (-not $Route) { $null } elseif (Test-Path -LiteralPath $Route -PathType Leaf) { "$(Split-Path -Leaf $Route) ($routeHash)" } else { "inline ($routeHash)" })
 }
 
 # `play` reads the F1 menu's saved choices over its options (settings() in play.rs).
 $menuNotes = New-Object System.Collections.Generic.List[string]
-$menuFile = Join-Path $env:LOCALAPPDATA 'victory\victory-settings.txt'
+$menuFile = Join-Path $env:LOCALAPPDATA 'tzvi\tzvi-settings.txt'
 if (Test-Path -LiteralPath $menuFile) {
     $saved = @{}
     foreach ($l in Get-Content -LiteralPath $menuFile) {
         $n, $v = $l -split '=', 2
-        if ($null -ne $v -and $n.Trim() -cmatch '^VICTORY_[A-Z0-9_]+$') { $saved[$n.Trim()] = $v.Trim() }
+        if ($null -ne $v -and $n.Trim() -cmatch '^TZVI_[A-Z0-9_]+$') { $saved[$n.Trim()] = $v.Trim() }
     }
     $wantFg = if ($FrameGen -match '^[2-6]$') { $FrameGen } else { '0' }
     $clash = New-Object System.Collections.Generic.List[string]
     $expect = @{
-        VICTORY_MENU_CONSOLE = 'series-x'; VICTORY_MENU_RES = '1440'; VICTORY_MENU_DLSS = $Dlss; VICTORY_MENU_FPS = '1000'
+        TZVI_MENU_CONSOLE = 'series-x'; TZVI_MENU_RES = '1440'; TZVI_MENU_DLSS = $Dlss; TZVI_MENU_FPS = '1000'
     }
     foreach ($k in $expect.Keys) {
         if ($saved.ContainsKey($k) -and $saved[$k] -ne $expect[$k]) { $clash.Add("$k=$($saved[$k]) (the run wants $($expect[$k]))") }
     }
-    if ($saved.ContainsKey('VICTORY_MENU_FRAMEGEN')) {
-        $fg = $saved['VICTORY_MENU_FRAMEGEN']
+    if ($saved.ContainsKey('TZVI_MENU_FRAMEGEN')) {
+        $fg = $saved['TZVI_MENU_FRAMEGEN']
         if ($fg -eq '1') { $fg = '2' }
-        if ($fg -ne $wantFg) { $clash.Add("VICTORY_MENU_FRAMEGEN=$($saved['VICTORY_MENU_FRAMEGEN']) (the run wants $wantFg)") }
+        if ($fg -ne $wantFg) { $clash.Add("TZVI_MENU_FRAMEGEN=$($saved['TZVI_MENU_FRAMEGEN']) (the run wants $wantFg)") }
     }
     if ($clash.Count -and -not $AllowMenuFile) {
         throw ("the F1 menu's saved choices in $menuFile would override the options: " + ($clash -join '; ') +
             '. Put them back in the menu, or pass -AllowMenuFile (the summary then records what play used).')
     }
     foreach ($c in $clash) { $menuNotes.Add("the F1 menu's file overrides the options: $c") }
-    foreach ($k in $saved.Keys | Where-Object { $_ -notlike 'VICTORY_MENU_*' } | Sort-Object) {
+    foreach ($k in $saved.Keys | Where-Object { $_ -notlike 'TZVI_MENU_*' } | Sort-Object) {
         $menuNotes.Add("the F1 menu's file sets $k=$($saved[$k]) (overridden by the run's own --set where it has one)")
     }
 }
@@ -644,11 +862,11 @@ if (Test-Path -LiteralPath $menuFile) {
 # does (streamline_dir in play.rs), so an unattended run stops with a message instead.
 if ($Dlss -ne 'off') {
     $sl = @()
-    if ($env:VICTORY_STREAMLINE_DIR) { $sl += $env:VICTORY_STREAMLINE_DIR }
-    $here = Split-Path -Parent $victory
-    $sl += (Join-Path $env:LOCALAPPDATA 'victory\nvidia-sdk\Streamline\bin\x64'), (Join-Path $here 'nvidia-sdk\Streamline\bin\x64'), $here
+    if ($env:TZVI_STREAMLINE_DIR) { $sl += $env:TZVI_STREAMLINE_DIR }
+    $here = Split-Path -Parent $tzvi
+    $sl += (Join-Path $env:LOCALAPPDATA 'tzvi\nvidia-sdk\Streamline\bin\x64'), (Join-Path $here 'nvidia-sdk\Streamline\bin\x64'), $here
     if (-not ($sl | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'sl.interposer.dll') })) {
-        throw "no NVIDIA files (sl.interposer.dll) for -Dlss ${Dlss}: run 'victory get-dlss' first, or use -Dlss off"
+        throw "no NVIDIA files (sl.interposer.dll) for -Dlss ${Dlss}: run 'tzvi get-dlss' first, or use -Dlss off"
     }
 }
 
@@ -656,7 +874,7 @@ function Send-Keys([string[]]$names) {
     # Appended through a shared stream, not Add-Content: Windows PowerShell's
     # Add-Content also opens the file to read it and fails ("stream was not
     # readable") when that lands on one of the title's reads of the file
-    # (VICTORY_KEYS_FILE, every 50 ms). A clash left is retried.
+    # (TZVI_KEYS_FILE, every 50 ms). A clash left is retried.
     $bytes = [Text.Encoding]::ASCII.GetBytes((($names | ForEach-Object { "$_`r`n" }) -join ''))
     for ($try = 1; ; $try++) {
         try {
@@ -778,12 +996,12 @@ function Get-Frame([double]$timeout = 5) {
     return $null
 }
 
-# The variables the run sets (VICTORY_* and the switches), set inside the
+# The variables the run sets (TZVI_* and the switches), set inside the
 # try below so its finally always puts the old values back.
 $saved = @{}
 $set = @{
     # (One of the variables `play` keeps; the others go through --set.)
-    VICTORY_DATA_DIR  = $runData
+    TZVI_DATA_DIR  = $runData
     # A plain log, whatever started the script (the lines are matched).
     NO_COLOR          = '1'
 }
@@ -869,7 +1087,7 @@ try {
     }
     $launched = Get-Date
     # (Standard input from an empty file: `play` must not wait for an answer on a console.)
-    $proc = Start-Process -FilePath $victory -ArgumentList $playArgs -WorkingDirectory $root `
+    $proc = Start-Process -FilePath $tzvi -ArgumentList $playArgs -WorkingDirectory $root `
         -RedirectStandardInput $stdin -RedirectStandardOutput $stdout -RedirectStandardError $log -PassThru -NoNewWindow
     # Taking the handle now keeps the exit code readable after the process ends.
     $null = $proc.Handle
@@ -882,8 +1100,8 @@ try {
         Watch-Log
         $t = ((Get-Date) - $launched).TotalSeconds
         if ($proc.HasExited) { $exit = $proc.ExitCode; break }
-        # The title runs in a process `victory run` starts: the largest one.
-        $title = Get-Process -Name victory -ErrorAction SilentlyContinue | Sort-Object PrivateMemorySize64 -Descending | Select-Object -First 1
+        # The title runs in a process `tzvi run` starts: the largest one.
+        $title = Get-Process -Name tzvi -ErrorAction SilentlyContinue | Sort-Object PrivateMemorySize64 -Descending | Select-Object -First 1
         $mem = if ($title) { $title.PrivateMemorySize64 } else { 0 }
         if ($mem -gt $peak) { $peak = $mem }
         if ($SampleEvery -gt 0 -and $t - $lastSample -ge $SampleEvery) { Add-Sample $title; $lastSample = $t }
@@ -920,7 +1138,7 @@ try {
     # Stopping the title must not keep the variables from being put back.
     try {
         if ($proc -and -not $proc.HasExited) {
-            Get-Process -Name victory -ErrorAction SilentlyContinue |
+            Get-Process -Name tzvi -ErrorAction SilentlyContinue |
                 Where-Object { $_.Id -eq $proc.Id -or $_.StartTime -ge $launched } |
                 Stop-Process -Force -ErrorAction SilentlyContinue
             if (-not $proc.WaitForExit(30000)) { Write-Warning 'the title did not exit within 30 s of being stopped' }
@@ -942,7 +1160,7 @@ try {
         foreach ($token in ($header -split '\s+')) {
             $kv = $token -split '=', 2
             # (Names of folders and files are left out: user and machine names.)
-            if ($kv.Count -eq 2 -and $kv[0] -cmatch '^VICTORY_[A-Z0-9_]+$' -and $kv[1] -notmatch '[\\/:]' -and
+            if ($kv.Count -eq 2 -and $kv[0] -cmatch '^TZVI_[A-Z0-9_]+$' -and $kv[1] -notmatch '[\\/:]' -and
                 $kv[0] -notmatch '_(DIR|FILE|PLAY|ARGS)$') { $effective[$kv[0]] = $kv[1] }
         }
     }
@@ -950,9 +1168,9 @@ try {
 if ($effective.Count -eq 0) {
     $menuNotes.Add("play's switches could not be read from its log header")
 } else {
-    $bvh = $effective['VICTORY_BVH_BUILDER']
-    if ($RayTracing -eq 'on' -and $bvh -ne '1') { $menuNotes.Add("ray tracing was asked on but play's VICTORY_BVH_BUILDER is '$bvh'") }
-    if ($RayTracing -eq 'off' -and $bvh -eq '1') { $menuNotes.Add("ray tracing was asked off but play's VICTORY_BVH_BUILDER is 1") }
+    $bvh = $effective['TZVI_BVH_BUILDER']
+    if ($RayTracing -eq 'on' -and $bvh -ne '1') { $menuNotes.Add("ray tracing was asked on but play's TZVI_BVH_BUILDER is '$bvh'") }
+    if ($RayTracing -eq 'off' -and $bvh -eq '1') { $menuNotes.Add("ray tracing was asked off but play's TZVI_BVH_BUILDER is 1") }
 }
 $cards = @(Get-CimInstance Win32_VideoController)
 # `-dirty`: the build may hold changes that are not in the commit. No git (or

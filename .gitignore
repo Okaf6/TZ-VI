@@ -9,10 +9,16 @@
 
 # Build output
 /target/
+/BUILDS/
 /tests/fixtures/*/target/
+/launcher/node_modules/
+/launcher/dist/
+/launcher/src-tauri/target/
+/launcher/target/
+/launcher/src-tauri/gen/
 
 # Local configuration (contains paths to YOUR files)
-/victory.toml
+/tzvi.toml
 
 # Places people tend to drop data into. Keep data outside the repo instead.
 /game/
@@ -46,7 +52,7 @@
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
 # The one exception (docs/asset-policy.md): the BCPack format's constant tables.
-!/crates/victory-formats/src/bcpack-tables.bin
+!/crates/tzvi-formats/src/bcpack-tables.bin
 *.dat
 *.pak
 *.rpf
@@ -82,7 +88,7 @@ Thumbs.db
 # AMD's own files (Get-AMD-FSR.cmd fetches them from AMD; never part of this repository)
 /amd-sdk/
 # What the F1 menu saved
-/victory-settings.txt
-/victory-settings.*.txt
+/tzvi-settings.txt
+/tzvi-settings.*.txt
 # A mod's overlay settings (DLSS Enabler writes it into the folder the launcher runs from)
 /imgui.ini

@@ -1,4 +1,4 @@
-"""Summarize VIctory diagnostic frame samples without printing raw log lines."""
+"""Summarize TZ-VI diagnostic frame samples without printing raw log lines."""
 
 import argparse
 from bisect import bisect_left
@@ -10,7 +10,7 @@ from statistics import median
 FRAME = re.compile(
     r"\b(\d+(?:\.\d+)?) fps, (\d+(?:\.\d+)?) ms/frame"
     r" \((\d+(?:\.\d+)?) preparing:.*?\),\s*(\d+) draws/frame,"
-    r" dropped \d+ without a host pipeline \((\d+) being made\)"
+    r" dropped \d+ (?:without a host pipeline|draws or dispatches) \((\d+) being made\)"
 )
 ROOM = re.compile(
     r"the texture queue's room:.*?\+ (\d+) MB kept for render targets"
@@ -33,7 +33,7 @@ def read_samples(lines):
         if not stamp:
             continue
         try:
-            time = datetime.fromisoformat(stamp[0]).timestamp()
+            time = datetime.fromisoformat(stamp[0].replace("Z", "+00:00")).timestamp()
         except ValueError:
             continue
         if match:

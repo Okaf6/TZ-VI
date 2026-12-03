@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>TZ-VI Launcher</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+    <aside>
+      <div class="side-brand">
+        <img src="tzvi.ico" alt="" width="34" height="34" />
+        <div>
+          <strong>TZ-VI</strong>
+          <small>Launcher</small>
+        </div>
+      </div>
+      <nav>
+        <button type="button" class="nav on" data-page="play">
+          <svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" /></svg>Play
+        </button>
+        <button type="button" class="nav" data-page="console">
+          <svg viewBox="0 0 24 24"><path d="M4 6l6 6-6 6M12 18h8" /></svg>Console
+        </button>
+        <button type="button" class="nav" data-page="settings">
+          <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>Settings
+        </button>
+      </nav>
+      <div class="side-foot">
+        <span class="pulse" id="side-pulse"></span>
+        <span id="side-state">Idle</span>
+        <span class="ver" id="side-version">0.1.0</span>
+      </div>
+    </aside>
+    <div class="shell">
+      <header id="titlebar">
+        <span id="crumb">Play</span>
+        <div class="title-actions">
+          <button id="min" class="win" type="button" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8" /></svg></button>
+          <button id="max" class="win" type="button" aria-label="Maximize"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" rx="1" /></svg></button>
+          <button id="close" class="win close" type="button" aria-label="Close"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg></button>
+        </div>
+      </header>
+
+      <section id="play" class="page">
+        <div class="hero">
+          <div class="hero-text">
+            <p class="kicker">Xbox Series on this PC</p>
+            <h1>TZ-VI</h1>
+            <div class="chips">
+              <span id="exe-name" class="chip">No game selected</span>
+              <span id="sum-picture" class="chip soft"></span>
+            </div>
+            <p id="status" class="lede">Choose the folders in Settings, then play.</p>
+            <p id="need" class="hint">Choose the game folder and the data folder in Settings. The data folder is the one that holds the profile folders, not a folder inside it.</p>
+            <div class="dock">
+              <button id="play-go" class="play" type="button"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" /></svg><span>Play</span></button>
+              <button id="stop" class="ghost hidden" type="button">Stop</button>
+            </div>
+          </div>
+          <img class="hero-mark" src="tzvi.ico" alt="" width="148" height="148" />
+        </div>
+
+        <div id="prepare" class="prepare hidden">
+          <div class="prepare-top">
+            <div>
+              <strong>Preparing shaders</strong>
+              <span id="prep-step">Getting started</span>
+            </div>
+            <div class="row">
+              <button id="quit-prep" class="ghost" type="button">Quit</button>
+              <button id="play-now" class="play slim" type="button">Play now</button>
+            </div>
+          </div>
+          <div class="bar"><div id="bar-fill"></div></div>
+          <p id="prep-count">Reading what is already made</p>
+          <p class="hint">Built once, so the game does not stop to make them while you play. Play now keeps what is built; the rest is made as the game needs it.</p>
+        </div>
+
+        <div id="stats" class="stats hidden">
+          <div class="stat">
+            <span>FPS</span>
+            <b id="fps-num">—</b>
+            <svg class="spark" id="fps-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg>
+          </div>
+          <div class="stat">
+            <span>Frame time</span>
+            <b><em id="ms-num">—</em><small>ms</small></b>
+            <svg class="spark" id="ms-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg>
+          </div>
+          <div class="stat">
+            <span>Draws a frame</span>
+            <b id="draws-num">—</b>
+            <svg class="spark" id="draws-spark" viewBox="0 0 120 32" preserveAspectRatio="none"><path /></svg>
+          </div>
+        </div>
+
+        <div class="tiles">
+          <button class="tile" type="button" data-goto="settings">
+            <span>Game folder</span>
+            <strong id="tile-game">—</strong>
+          </button>
+          <button class="tile" type="button" data-goto="settings">
+            <span>Data folder</span>
+            <strong id="tile-save">—</strong>
+          </button>
+          <button class="tile" type="button" data-goto="console">
+            <span>Log</span>
+            <strong>Open the console</strong>
+          </button>
+        </div>
+      </section>
+
+      <section id="console" class="page hidden">
+        <div class="page-head">
+          <div>
+            <p class="kicker">Live</p>
+            <h1>Console</h1>
+          </div>
+          <div class="row">
+            <input id="log-filter" class="search" type="search" placeholder="Filter lines" spellcheck="false" />
+            <button id="open-logs" class="ghost" type="button">Open logs folder</button>
+          </div>
+        </div>
+        <div id="console-out" class="log"><p class="empty">No log yet. It fills in once TZ-VI is running.</p></div>
+      </section>
+
+      <section id="settings" class="page hidden">
+        <div class="page-head">
+          <div>
+            <p class="kicker">Launcher</p>
+            <h1>Settings</h1>
+          </div>
+        </div>
+
+        <div class="folders">
+          <button id="set-game" class="card" type="button">
+            <span>Game folder</span>
+            <strong id="set-game-dir">Click to choose</strong>
+            <em>The folder that holds game_scarlett_master.exe</em>
+          </button>
+          <button id="set-save" class="card" type="button">
+            <span>Data folder</span>
+            <strong id="set-save-dir">Click to choose</strong>
+            <em>The folder that holds the profile folders, not a folder inside it.</em>
+          </button>
+        </div>
+        <p class="hint">These apply the next time you press Play. A game that is already running keeps its own.</p>
+
+        <h2>Picture</h2>
+        <div class="fields">
+          <label class="field"><span>Console<small>The console the game thinks it runs on</small></span>
+            <select id="TZVI_MENU_CONSOLE">
+              <option value="series-s">Series S</option>
+              <option value="series-x">Series X</option>
+            </select>
+          </label>
+          <label class="field"><span>Resolution<small>The size of the picture on your screen</small></span>
+            <select id="TZVI_MENU_RES">
+              <option value="1080to1440">1080 to 1440</option>
+              <option value="1440">1440</option>
+              <option value="4k">4K</option>
+            </select>
+          </label>
+          <label class="field"><span>Series S size<small>The size the game draws before DLSS</small></span>
+            <select id="TZVI_MENU_S_RES">
+              <option value="720">1280 x 720</option>
+              <option value="626">1113 x 626</option>
+              <option value="540">960 x 540</option>
+              <option value="360">640 x 360</option>
+            </select>
+          </label>
+          <label class="field"><span>DLSS<small>Upscaling: higher quality costs frames</small></span>
+            <select id="TZVI_MENU_DLSS">
+              <option value="off">Off</option>
+              <option value="quality">Quality</option>
+              <option value="balanced">Balanced</option>
+              <option value="performance">Performance</option>
+              <option value="ultraperformance">Ultra performance</option>
+              <option value="dlaa">DLAA</option>
+            </select>
+          </label>
+          <label class="field"><span>DLSS model<small>K is sharper and steadier on hair and fences</small></span>
+            <select id="TZVI_DLSS_PRESET">
+              <option value="">Default</option>
+              <option value="auto">Auto</option>
+              <option value="k">K</option>
+              <option value="j">J</option>
+              <option value="m">M</option>
+              <option value="l">L</option>
+            </select>
+          </label>
+          <label class="field"><span>Textures<small>Lower saves video memory</small></span>
+            <select id="TZVI_TEXTURE_QUALITY">
+              <option value="">Full</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="half">Half</option>
+              <option value="low">Low</option>
+            </select>
+          </label>
+        </div>
+
+        <h2>Frame</h2>
+        <div class="fields">
+          <label class="field"><span>Frame generation<small>Extra frames made between real ones</small></span>
+            <select id="TZVI_MENU_FRAMEGEN">
+              <option value="0">Off</option>
+              <option value="2">2x</option>
+              <option value="3">3x</option>
+              <option value="4">4x</option>
+            </select>
+          </label>
+          <label class="field"><span>Frame gen type<small>FSR 3 works on RTX 20 and 30</small></span>
+            <select id="TZVI_MENU_FG_TYPE">
+              <option value="auto">Auto</option>
+              <option value="dlss">DLSS</option>
+              <option value="fsr">FSR 3</option>
+            </select>
+          </label>
+          <label class="field"><span>Frame rate cap</span>
+            <select id="TZVI_MENU_FPS">
+              <option value="1000">None</option>
+              <option value="120">120</option>
+              <option value="60">60</option>
+              <option value="30">30</option>
+            </select>
+          </label>
+          <label class="field"><span>Window</span>
+            <select id="TZVI_FULLSCREEN">
+              <option value="">Window</option>
+              <option value="1">No border</option>
+            </select>
+          </label>
+        </div>
+
+        <h2>Memory</h2>
+        <div class="fields">
+          <label class="field"><span>Ray tracing<small>Off is the tested setting on 8 GB cards</small></span>
+            <select id="TZVI_MENU_RT">
+              <option value="off">Off</option>
+              <option value="software">Software</option>
+              <option value="hardware">Hardware</option>
+            </select>
+          </label>
+          <label class="field"><span>Video memory limit</span>
+            <select id="TZVI_VRAM_BUDGET_MB">
+              <option value="">Auto</option>
+              <option value="4096">4 GB</option>
+              <option value="6144">6 GB</option>
+              <option value="8192">8 GB</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <strong>F1 settings file</strong>
+            <p>Everything else, as the in-game F1 menu saves it.</p>
+          </div>
+          <button id="open-settings" class="ghost" type="button">Open</button>
+        </div>
+        <p id="about" class="about"></p>
+      </section>
+    </div>
+    <script src="app.js"></script>
+  </body>
+</html>
