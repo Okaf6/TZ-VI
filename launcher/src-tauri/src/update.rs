@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-const RELEASES: &str = "https://api.github.com/repos/Okaf6/TZ-VIctory-NVIDIA/releases/latest";
-const RELEASES_PAGE: &str = "https://github.com/Okaf6/TZ-VIctory-NVIDIA/releases";
+const RELEASES: &str = "https://api.github.com/repos/Okaf6/TZ-VI/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/Okaf6/TZ-VI/releases";
 
 #[derive(Serialize, Default)]
 pub struct Update {
@@ -106,10 +106,14 @@ pub async fn check_update() -> Update {
     tauri::async_runtime::spawn_blocking(check).await.unwrap_or_default()
 }
 
+/// The repository's pages, under its name now and the one before (GitHub
+/// redirects the old name).
+const OWN_PAGES: &[&str] = &["https://github.com/Okaf6/TZ-VI/", "https://github.com/Okaf6/TZ-VIctory-NVIDIA/"];
+
 /// Opens one of our own GitHub pages in the browser. Other addresses are refused.
 #[tauri::command]
 pub fn open_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://github.com/Okaf6/TZ-VIctory-NVIDIA") {
+    if !OWN_PAGES.iter().any(|own| url.starts_with(own)) {
         return Err("not a TZ-VI page".into());
     }
     Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())

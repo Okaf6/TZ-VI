@@ -15,7 +15,7 @@ who worked on it; they are named in [CREDITS.md](CREDITS.md). GPL-3.0-or-later.
 
 ## Download
 
-The [Releases page](https://github.com/Okaf6/TZ-VIctory-NVIDIA/releases) has three files:
+The [Releases page](https://github.com/Okaf6/TZ-VI/releases) has three files:
 
 | File | What it is |
 | --- | --- |
@@ -62,7 +62,7 @@ More in [launcher/README.md](launcher/README.md).
 ### 1. Get the code
 
 ```powershell
-git clone -b TZ-VI https://github.com/Okaf6/TZ-VIctory-NVIDIA.git TZ-VI
+git clone -b TZ-VI https://github.com/Okaf6/TZ-VI.git TZ-VI
 cd TZ-VI
 ```
 
@@ -193,7 +193,7 @@ performance, the city runs at about **16–25 fps**. What was found so far, and 
 **The easy way: one file, nothing to build**
 
 1. Download `TZ-VI.exe` from the
-   [latest release](https://github.com/Okaf6/TZ-VIctory-NVIDIA/releases/latest).
+   [latest release](https://github.com/Okaf6/TZ-VI/releases/latest).
 2. Put it into the folder of **your own dump** of the title's Xbox Series
    folder, next to `game_scarlett_master.exe`.
 3. Double-click it. Windows may say the publisher is unknown (the file is not
@@ -388,7 +388,7 @@ Install [Rust](https://rustup.rs) and the
 with "Desktop development with C++", then in PowerShell:
 
 ```powershell
-git clone -b TZ-VI https://github.com/Okaf6/TZ-VIctory-NVIDIA.git TZ-VI
+git clone -b TZ-VI https://github.com/Okaf6/TZ-VI.git TZ-VI
 cd TZ-VI
 .\Get-NVIDIA-DLSS.cmd
 powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
@@ -2286,7 +2286,7 @@ and later have this feature. GeForce GTX 10 series cards lack it even with the
 Agility SDK installed.
 
 ```powershell
-git clone -b TZ-VI https://github.com/Okaf6/TZ-VIctory-NVIDIA.git TZ-VI
+git clone -b TZ-VI https://github.com/Okaf6/TZ-VI.git TZ-VI
 cd TZ-VI
 copy tzvi.example.toml tzvi.toml      # then set game_dir to your dump's folder, outside this one
 .\Get-NVIDIA-DLSS.cmd                        # once: NVIDIA's DLSS and frame generation files, about 70 MB

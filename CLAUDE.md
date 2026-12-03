@@ -13,7 +13,7 @@ TZ-VI runs the Xbox Series build of one game on a Windows PC with an NVIDIA card
 The game's own code runs natively; the console's system calls and its graphics are
 emulated. The code is **Darner** (TrustNo1's fork of VIctory-NVIDIA), renamed
 `darner` / `Darner` / `DARNER_` to `tzvi` / `TZ-VI` / `TZVI_`, with our own work on
-top. The branch on GitHub is `TZ-VI` of `Okaf6/TZ-VIctory-NVIDIA`.
+top. The branch on GitHub is `TZ-VI` of `Okaf6/TZ-VI`.
 
 ## The goal: 30+ fps at all times
 
